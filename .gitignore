@@ -1,0 +1,23 @@
+# Local libraries and downloaded games
+*.sqlite*
+*.db
+*.pgn
+*.ndjson
+initial-pull/
+WebView/
+.env*
+# Windows builds, engines, tools, and test output
+.build/
+build/
+dist/
+.venv/
+__pycache__/
+*.py[cod]
+*.exe
+*.dll
+*.zip
+*.log
+/*.png
+*.tmp
+.vscode/
+.idea/

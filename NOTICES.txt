@@ -1,0 +1,17 @@
+k64 — local chess review. Original code licensed GPL-3.0-or-later.
+Rook review layout, styles, accuracy and arrow functions adapted from
+kw3l/rook, commit 550e027177dd53dc76a987773a32ec1479cfee68,
+src/review.js, src/shell/review.js and src/shell/pages.css.
+Copyright (c) 2026 The Rook authors. MIT, see assets/ROOK-LICENSE.txt.
+Stockfish 19, GPL-3.0. Authors in assets/Stockfish-AUTHORS.txt.
+Official unmodified Windows universal build and corresponding source
+https://github.com/official-stockfish/Stockfish/releases/tag/sf_19
+Python chess library, GPL-3.0-or-later, https://github.com/niklasf/python-chess
+Cburnett chess pieces by Colin M.L. Burnett via Lichess, under GPL.
+https://github.com/lichess-org/lila/tree/master/public/piece/cburnett
+Opening names from the Lichess CC0 database
+https://github.com/lichess-org/chess-openings
+pywebview (BSD), https://github.com/r0x0r/pywebview
+See LICENSE for the GNU General Public License, version 3.
+Include applicable license notices and corresponding source code when
+redistributing binaries.
