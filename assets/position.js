@@ -16,13 +16,14 @@ function metrics(game){
  metricCache.set(game,data)
  return data
 }
-function notation(){
+function notation(last=g.data.length-1){
  let html='<div class="moves">'
- for(const m of g.data.slice(1)){
+ for(const m of g.data.slice(1,last+1)){
   if(m.white||m.ply===1)html+=`<span class="no">${m.number}.</span>`+(m.white?'':'<span></span>')
-  const mark=m.drop>=5?grades[m.grade][0]:''
-  html+=`<button class="${m.grade?.toLowerCase()||''}" data-act="ply:${m.ply}" ${ply===m.ply?'aria-current="true"':''}>${esc(m.san)}<em>${mark}</em></button>`
+  const mark=m.drop>=5?badge(m.grade):m.ply===guide.book?badge('Book'):''
+  html+=`<button class="${m.grade?.toLowerCase()||''}" data-act="ply:${m.ply}" ${drill?'disabled':''} ${ply===m.ply?'aria-current="true"':''}>${esc(m.san)}<em>${mark}</em></button>`
  }
+ if(isGuide()&&!drill&&g.result&&g.result!=='*')html+='<span class="gameResult">'+esc(g.result)+'</span>'
  return html+'</div>'
 }
 function boardArrow(pair){
@@ -40,18 +41,16 @@ function repaintFocus(){
  const f=context?.facts?.[context.focus]
  board.querySelector('.arrow')?.remove()
  board.querySelectorAll('[data-square]').forEach(el=>el.classList.toggle('focus',!!f?.squares.includes(el.dataset.square)))
- if(f?.arrow.length)board.insertAdjacentHTML('beforeend',boardArrow(f.arrow))
+ if(f?.arrow?.length)board.insertAdjacentHTML('beforeend',boardArrow(f.arrow))
 }
 function coachBody(){
  const c=context
  if(!c?.facts)return '<p class="muted">Reading the board…</p>'
- const f=c.facts[c.focus],who=c.white?'White':'Black'
+ const f=c.facts[c.focus]
  const switches=c.facts.length>1?`<div class="row">${btn('fact:-1',icon('back',14),'tiny','Previous idea')}<small>${c.focus+1} / ${c.facts.length}</small>${btn('fact:1',icon('next',14),'tiny','Next idea')}</div>`:''
- const parts=[`<div class="fact">${row('<span class="kicker">On the board</span>',switches)}<h2>${esc(f.title)}</h2><p>${esc(f.text)}</p>${f.question?`<p class="question">${esc(f.question)}</p>`:''}</div>`]
- if(f.principle)parts.push(`<div class="lesson"><b>What to remember</b> ${esc(f.principle)}</div>`)
+ const parts=[`<div class="fact">${row('<span class="kicker">Position</span>',switches)}<h2>${esc(f.title)}</h2><p>${esc(f.text)}</p></div>`]
  if(!c.terminal&&!c.result){
-  parts.push(`<p class="muted">${who} to move. Try a move on the board.</p>`)
-  if(c.searching)parts.push(`<div class="checking">Checking ${esc(c.candidate||'candidate moves')} at two search budgets…</div>`)
+  if(!c.searching)parts.push('<p class="muted">Try a move on the board.</p>')
  }
  if(c.result){
   const {lines,verdict}=c.result
@@ -60,27 +59,28 @@ function coachBody(){
    'Close choices':'The two leading moves are within 0.35 pawns. Both deserve a look.',
    'Only legal move':'There is just one legal move here.',
    'Mate line found':'A search reported mate. Check both readings below.'})[verdict]
+  const played=g.data[ply+1]?.uci
+  const heading=verdict==='Consistent preference'?
+   (lines[0].uci===played?'Both searches back '+lines[0].san:'Both searches prefer '+lines[0].san):verdict
   const order=lines.map((_,i)=>i)
   const priority=i=>i===0?0:lines[i].uci===c.candidate?1:lines[i].uci===g.data[ply+1]?.uci?2:3
   order.sort((i,j)=>priority(i)-priority(j))
-  parts.push(`<div class="result">${row(`<b>${verdict}</b>`, '<small>White’s score · 60k → 320k</small>')}<p class="muted">${message}</p>`)
+  parts.push(`<div class="result">${row(`<b>${esc(heading)}</b>`, '<small>White’s score</small>')}`)
   for(const i of order){
    const l=lines[i]
    const tags=[l.uci===g.data[ply+1]?.uci?'Played':'',l.uci===c.candidate?'Your try':''].filter(Boolean)
-   const scores=`${ev({cp:l.first,mate:l.firstMate})} → ${ev(l)}`
-   parts.push(`<div class="candidate">${row(`<span class="row"><b>${l.san}</b><small>${tags.join(' · ')}</small></span>`,`<span class="scores">${scores}</span>`)}
-    ${l.effect?`<p>${esc(l.effect)}</p>`:''}
-    ${btn('line:'+i,icon('next',15)+esc(l.line),'seq wide','Play the line')}</div>`)
+   const scores=ev(l)
+   parts.push(btn('line:'+i,icon('play',15)+'<b>'+esc(l.san)+'</b><small class="grow">'+tags.join(' · ')+'</small>'+esc(scores),'line optionLine',l.effect||'Play line'))
   }
-  parts.push(`</div><details><summary>How this was checked</summary><p>Stockfish 19 suggested up to two moves. The game move and your try are included when available. Each nonterminal position was searched independently at 60k and 320k nodes, with a fresh hash. Positive scores favor White. Highlighted board changes do not prove why a move scores better.</p>${lines.map(l=>`<p>${l.san} · ${l.depths[0]?'depth '+l.depths.join(' → '):'game over'}</p>`).join('')}</details>`)
+  parts.push(`</div><details><summary>How Stockfish checked</summary><p>${esc(message)}</p><p>Two fresh searches per move. White’s score at 60k and 320k nodes.</p>${lines.map(l=>`<p>${esc(l.san)} · ${ev({cp:l.first,mate:l.firstMate})} → ${ev(l)} · ${l.depths[0]?'depth '+l.depths.join(' → '):'game over'}</p>`).join('')}</details>`)
  }
  if(c.error)parts.push(`<p class="red">${esc(c.error)}</p>`)
- parts.push(`<div class="matches"><h3>Same position in your games</h3><div id="matches"></div></div>`)
+ parts.push(`<details class="matches"><summary>Same position in your games</summary><div id="matches"></div></details>`)
  return parts.join('')
 }
 function coachActions(){
  const c=context
- return `${btn('tab:Review','Back')}${c?.terminal?'':c?.result?btn('resetCoach','Try another move','primary'):btn('compare',c?.searching?'Checking…':'Compare moves','primary')}`
+ return `${btn('tab:Review','Back')}${c?.terminal?'':c?.result?btn('resetCoach','Try another move','primary'):c?.searching?'<button disabled>Checking…</button>':btn('compare','Compare moves','primary')}`
 }
 function mountCoach(){
  const view=$('#observations'),c=context
@@ -89,13 +89,13 @@ function mountCoach(){
  $('.panel .action').innerHTML=coachActions()
  repaintFocus()
  const target=$('#matches')
- if(target)call('match',g.data[ply].fen,g.id).then(list=>target.innerHTML=list.map(x=>btn('open:'+x.game+':'+x.ply,esc(x.white)+' – '+esc(x.black)+` <small>as ${x.side==='w'?'White':'Black'} · ${esc(x.result)}</small>`,'line')).join('')||'<p class="muted">No other games here yet.</p>')
+ if(target)call('match',g.data[ply].fen,g.id).then(list=>{if(!list.length)target.parentElement.hidden=true;target.innerHTML=list.map(x=>btn('open:'+x.game+':'+x.ply,sourceMark(x.source)+esc(x.white)+' – '+esc(x.black)+` <small>as ${x.side==='w'?'White':'Black'} · ${esc(x.result)}</small>`,'line')).join('')})
  if(!c.request){
   c.request=Promise.all([call('coach',g.id,ply),call('legal',g.data[ply].fen)])
   c.request.then(([data,legal])=>{
    Object.assign(c,data,{legal})
    if(c===context)mountCoach()
-  }).catch(()=>{if(c===context)view.textContent='Could not verify this board. Reopen the game to try again.'})
+  }).catch(error=>{c.failure=String(error);if(c===context)view.textContent='Could not verify this board. Reopen the game to try again.'})
  }
 }
 async function compare(candidate=''){
@@ -105,14 +105,14 @@ async function compare(candidate=''){
  c.selected=null;c.searching=true;c.candidate=candidate;c.error='';c.result=null
  analysisBusy=true;render()
  try{c.result=await call('coach',g.id,ply,true,candidate)}
- catch{c.error='The comparison did not finish. No move has been recommended.'}
+ catch(error){c.error='Couldn’t compare moves. Try again.';c.failure=String(error)}
  finally{
   c.searching=false;analysisBusy=false
   if(context===c&&coachingView())mountCoach()
  }
 }
 function playable(){
- if(drill&&!drill.solved&&!pending)return drill
+ if(drill&&!drill.played&&!drill.solved&&!pending)return drill
  if(coachingView()&&context?.legal&&!context.searching&&!context.terminal)return context
  return null
 }

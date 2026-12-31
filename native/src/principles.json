@@ -1,0 +1,12 @@
+{
+  "Discovered attack": "When a piece moves, check the line it just opened before deciding whether to take it.",
+  "Queen under attack": "Compare moving the queen with blocking the attack or taking the attacker.",
+  "Pinned to the king": "A pinned piece can sometimes move along the pin or take the pinning piece. Check the line to its king.",
+  "A hidden line to the queen": "Look for a move that clears the line and creates a second threat. Your opponent may only have time to deal with one.",
+  "A possible pawn break": "Calculate the exchanges first. The point of a break is often to free a piece behind the pawns.",
+  "Pawn tension": "Before releasing tension, identify which side gets an improved piece from the recapture.",
+  "Rook activity": "Look for an entry square. A file matters most when the rook can use it to attack a target.",
+  "Passed pawn": "Count the moves to promotion and check whether a king or piece can stop the pawn before you push.",
+  "Isolated pawn": "A neighboring pawn cannot protect it. Compare blockading it with the activity its advance might create.",
+  "Development": "Look for a developing move that also attacks a target or protects a central pawn."
+}

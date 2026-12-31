@@ -4,14 +4,21 @@ kw3l/rook, commit 550e027177dd53dc76a987773a32ec1479cfee68,
 src/review.js, src/shell/review.js and src/shell/pages.css.
 Copyright (c) 2026 The Rook authors. MIT, see assets/ROOK-LICENSE.txt.
 Stockfish 19, GPL-3.0. Authors in assets/Stockfish-AUTHORS.txt.
-Official unmodified Windows universal build and corresponding source
+Official Windows and macOS universal builds and corresponding source
 https://github.com/official-stockfish/Stockfish/releases/tag/sf_19
-Python chess library, GPL-3.0-or-later, https://github.com/niklasf/python-chess
+Rust chess replay uses shakmaty and pgn-reader, GPL-3.0-or-later.
+https://github.com/niklasf/shakmaty
+Tauri, MIT OR Apache-2.0, https://github.com/tauri-apps/tauri
+rusqlite, MIT, https://github.com/rusqlite/rusqlite
+See native/Cargo.lock for the full Rust dependency list.
 Cburnett chess pieces by Colin M.L. Burnett via Lichess, under GPL.
 https://github.com/lichess-org/lila/tree/master/public/piece/cburnett
 Opening names from the Lichess CC0 database
 https://github.com/lichess-org/chess-openings
-pywebview (BSD), https://github.com/r0x0r/pywebview
 See LICENSE for the GNU General Public License, version 3.
 Include applicable license notices and corresponding source code when
 redistributing binaries.
+
+Chess.com pawn via Simple Icons (CC0 collection), https://simpleicons.org/?q=chessdotcom
+Lichess logo from https://github.com/lichess-org/lila/blob/master/public/logo/lichess.svg
+Site marks identify the origin of a game. Chess.com and Lichess are independent of k64.

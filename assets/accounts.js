@@ -1,7 +1,7 @@
 const fetchButton=$('#fetchGames')
 function syncState(busy){
  fetchButton.disabled=busy
- fetchButton.querySelector('span').textContent=busy?'Syncing…':'Fetch'
+ fetchButton.querySelector('span').textContent=busy?'Syncing…':'Sync'
  $('#accounts').disabled=busy
 }
 async function fetchGames(){
@@ -19,15 +19,15 @@ async function accountsForm(){
     ${p?`<small>${esc(p.status)}${date?' · Last synced '+esc(date):''}</small>`:''}`
  }
  modal.innerHTML=`${row('<h2>Sync games</h2>',btn('close',icon('close'),'quiet'))}
- <p class="muted">Fetch your public games from either site. Your library stays on this PC.</p>
+ <p class="muted">Public usernames only. No password needed.</p>
  <form id="syncForm">
  ${field('Chess.com','ccName')}${field('Lichess','liName')}
- <label class="syncOption"><input id="autoPull" type="checkbox" ${!saved.length||saved.some(p=>p.auto)?'checked':''}> Fetch new games on launch</label>
- ${saved.length?'<label class="syncOption"><input id="rescan" type="checkbox"> Recheck full history this time</label><small>Clear a username to disconnect it. Saved games stay in your library.</small>':''}
- <div id="syncError" class="red" role="alert"></div><button class="primary wide" id="syncSave" type="submit">Save and fetch</button></form>`
+ <label class="syncOption"><input id="autoPull" type="checkbox" ${!saved.length||saved.some(p=>p.auto)?'checked':''}> Sync on launch</label>
+ ${saved.length?'<label class="syncOption"><input id="rescan" type="checkbox"> Rescan all games</label><small>Clear a name to disconnect. Games stay saved.</small>':''}
+ <div id="syncError" class="red" role="alert"></div><button class="primary wide" id="syncSave" type="submit">Save and sync</button></form>`
  const names=()=>({'Chess.com':$('#ccName').value.trim(),Lichess:$('#liName').value.trim()})
  $('#syncForm').oninput=()=>{
-  $('#syncSave').textContent=Object.values(names()).some(Boolean)?'Save and fetch':'Disconnect'
+  $('#syncSave').textContent=Object.values(names()).some(Boolean)?'Save and sync':'Disconnect'
  }
  $('#syncForm').onsubmit=async e=>{
   e.preventDefault()

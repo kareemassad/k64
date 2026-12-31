@@ -15,6 +15,14 @@ __pycache__/
 *.py[cod]
 *.exe
 *.dll
+*.pyd
+*.so
+*.dylib
+/native/target/
+/native/web/
+/native/gen/
+/memory.csv
+/assets/stockfish
 *.zip
 *.log
 /*.png
