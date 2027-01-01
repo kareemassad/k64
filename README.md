@@ -37,7 +37,11 @@ You'll need [Rust](https://rustup.rs/), the MSVC C++ build tools, the Windows SD
 .\dist\k64-native\k64.exe
 ```
 
-The build downloads and verifies Stockfish. Keep `stockfish.exe` beside `k64.exe`.
+The build downloads and verifies Stockfish. Each build updates `dist/k64-native` in place. Keep `stockfish.exe` beside `k64.exe` and keep the license and credit files with the app.
+
+## What's in Git
+
+The repo includes the Rust and Tauri source, web UI, chess assets, sample game, tests, build scripts and license notices. Use Git commits to revisit earlier versions. Compiled apps, downloaded engines, synced games and practice history stay local.
 
 [Review controls](docs/guide.md#positional-coaching) · [Engine settings and data](docs/guide.md#data-and-analysis) · [Tests](docs/guide.md#testing-and-contributions)
 
