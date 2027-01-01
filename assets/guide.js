@@ -253,6 +253,7 @@ function evalChip(r){
 function stepBubble(r){
  if(pv)return lineBubble()
  if(drill){
+  if(pending)return bubble(drill.preview?.san||'Your move','Checking…')
   const tried=drill.played
   if(tried){
    const text=drill.solved?(drill.reveal?'Solved with a hint.':'You found a good continuation.'):'Try a different move.'
@@ -282,7 +283,7 @@ function walkPrompt(){
  const intro=guide.topic!=null&&!pv&&!drill
  const next=at>=keys.at(-1)?'Finish':'Next'
  const retry=at&&myMove(r)&&r.drop>=5&&g.data[at-1].pv?.length
- const actions=intro?btn('advance','Next'+icon('next',17),'primary'):pv?btn('stopLine',pv.resume?pv.resume.guided?'Back to retry':'Back to puzzle':pv.from==='Coach'?'Back to analysis':'Back to game','primary wide'):
+ const actions=pending&&drill?'':intro?btn('advance','Next'+icon('next',17),'primary'):pv?btn('stopLine',pv.resume?pv.resume.guided?'Back to retry':'Back to puzzle':pv.from==='Coach'?'Back to analysis':'Back to game','primary wide'):
   (retry?btn('demonstrate',icon('best',17)+'Best','secondary'):'')+
   (retry&&(!drill||drill.tried)?btn('reviewTry',icon('retry',17)+'Retry','secondary'):'')+
   btn('advance',icon('key',17)+next,'primary','Next key moment')
@@ -301,7 +302,7 @@ function waiting(){
 }
 function newGuide(at=null){
  stopPlayback()
- guide={page:at===null?'summary':'walk',searches:new Map(),related:new Map(),book:g.book||0,groups:[],seen:new Set(),fixed:new Set(),requesting:false}
+ guide={page:at===null?'summary':'walk',searches:new Map(),previews:new Map(),related:new Map(),book:g.book||0,groups:[],seen:new Set(),fixed:new Set(),requesting:false}
  if(at!==null)guide.seen.add(at)
 }
 async function beginReview(){
@@ -347,7 +348,7 @@ async function reviewTry(){
  if(drill?.guided){
   const {legal,ply:at,white,reveal}=drill
   drill={guided:true,legal,ply:at,white,reveal}
-  ply=at
+  ply=at-1
   return render()
  }
  const pos=ply-1,s=guide,game=g
@@ -361,38 +362,48 @@ async function showBranch(session,index,autostart=false){
  stopPlayback()
  const request=++lineRequest,branch=session.branches[index]
  const {base,owner,origin,resume,from}=session
- const previous=pv,marker=content.querySelector('.panel')
- marker?.classList.add('loadingLine')
+ const previous=pv
+ const fen=g.data[base].fen,key=fen+' '+branch.seed.join(' ')
+ if(!branch.steps){
+  const steps=owner.previews.get(key)||await call('preview',fen,branch.seed)
+  if(!steps.length)return toast('This position ends the game.')
+  owner.previews.set(key,steps)
+  branch.steps=[{fen,san:'Start',uci:''},...steps]
+ }
+ if(request!==lineRequest||guide!==owner||autoplay||guide.page!=='walk'||screen!=='Review'||pv!==previous||(!pv&&(ply!==origin||drill!==resume||tab!==from)))return
+ if(previous)previous.branches[previous.index].cursor=previous.i
+ drill=null;tab='Review';guide.page='walk'
+ const rows=branch.steps
+ pv={...session,guided:true,index,rows,i:branch.cursor??0}
+ if(autostart&&!matchMedia('(prefers-reduced-motion: reduce)').matches)togglePlayback()
+ else render()
+}
+async function extendLine(){
+ const line=pv,branch=line?.branches[line.index]
+ if(!line||line.extending)return
+ stopPlayback()
+ line.extending=true
+ const button=$('[data-act="extendLine"]')
+ if(button){button.disabled=true;button.textContent='Extending…'}
  try{
-  if(!branch.steps){
-   const steps=await call('continuation',g.id,base,branch.seed)
-   if(!steps.length)return toast('This position ends the game.')
-   branch.steps=[{fen:g.data[base].fen,san:'Start',uci:''},...steps]
-  }
-  if(request!==lineRequest||guide!==owner||autoplay||guide.page!=='walk'||screen!=='Review'||pv!==previous||(!pv&&(ply!==origin||drill!==resume||tab!==from)))return
-  if(previous)previous.branches[previous.index].cursor=previous.i
-  drill=null;tab='Review';guide.page='walk'
-  const rows=branch.steps
-  pv={...session,guided:true,index,rows,i:branch.cursor??Math.min(branch.start||1,rows.length-1)}
-  if(autostart&&pv.i<rows.length-1)togglePlayback()
-  else render()
- }finally{marker?.classList.remove('loadingLine')}
+  const steps=await call('continuation',g.id,line.base,branch.seed)
+  if(pv!==line)return
+  const fen=g.data[line.base].fen
+  guide.previews.set(fen+' '+branch.seed.join(' '),steps)
+  branch.steps=[line.rows[0],...steps]
+  branch.complete=true
+  pv={...line,rows:branch.steps,extending:false}
+  render()
+ }finally{
+  line.extending=false
+  if(button?.isConnected){button.disabled=false;button.textContent='Extend line'}
+ }
 }
 function startLine(base,branches,index,auto=false,back=ply){
  return showBranch({base,branches,owner:guide,origin:ply,resume:drill,from:tab,back},index,auto)
 }
-async function explainMove(){
- stopPlayback()
- const owner=guide,origin=ply,request=++lineRequest,game=g
- const base=ply>0&&(g.data[ply].drop>=5||!g.data[ply].pv?.length)?ply-1:ply
- const marker=$('.guidedPanel')
- marker?.classList.add('loadingLine')
- try{
-  const result=await call('coach',g.id,base,true,'')
-  if(owner!==guide||game!==g||request!==lineRequest||!isGuide()||drill||pv||ply!==origin||guide.page!=='walk'||guide.topic!=null||autoplay)return
-  if(!result.lines.length)return toast('Game over.')
-  return await comparedLine(0,result,base)
- }finally{marker?.classList.remove('loadingLine')}
+function explainMove(){
+ return demonstrate(true,false,true)
 }
 function comparedLine(index,result=context.result,base=ply){
  const branches=result.lines.map((l,k)=>({
@@ -401,23 +412,25 @@ function comparedLine(index,result=context.result,base=ply){
  }))
  return startLine(base,branches,index,true)
 }
-function demonstrate(follow=false,deep=false){
+function demonstrate(follow=false,deep=false,explain=false){
  if(pending)return
  const at=drill?.ply??ply,r=g.data[at]
  if(deep){
   const d=guide.searches.get(at)
   return startLine(at,[{title:'Depth '+d.depth,seed:d.pv,score:ev(d)}],0,true)
  }
- const compare=!!drill||at>0&&r.drop>=5,base=compare?at-1:at
- const before=g.data[base],played=drill?.played||g.data[base+1]
+ const compare=at>0,base=compare?at-1:at
+ const before=g.data[base],attempt=drill?.played
+ const played=compare?(attempt&&(!drill.solved||attempt.uci!==before.pv?.[0])?attempt:r):null
  const branches=[]
  if(played&&played.uci!==before.pv?.[0]){
-  branches.push({title:drill?.played?'Your try':'Played',san:played.san,seed:[played.uci,...(played.pv||[])],score:ev(played),
-   hint:played.note?.split('. ')[0]||played.effect,start:follow&&compare?2:1})
+  branches.push({title:played===attempt?'Your try':'Played',san:played.san,seed:[played.uci,...(played.pv||[])],score:ev(played),
+   hint:played.note?.split('. ')[0]||played.effect,grade:played.grade,explain})
  }
- if(before.pv?.length)branches.push({title:'Best',san:before.line?.replace(/^\d+\.+\s*/,'').split(' ')[0],seed:before.pv,score:ev(before),hint:compare?r.alternativeEffect:''})
+ const hideSolution=follow&&drill&&!drill.guided&&!drill.solved&&!drill.reveal
+ if(before.pv?.length&&!hideSolution)branches.push({title:'Best',san:before.line?.replace(/^\d+\.+\s*/,'').split(' ')[0],seed:before.pv,score:ev(before),hint:compare?r.alternativeEffect:'',instead:branches[0]?.san,grade:'Best'})
  if(!branches.length)return toast('This position ends the game.')
- return startLine(base,branches,follow&&compare?0:branches.length-1,true)
+ return startLine(base,branches,follow&&compare&&!drill?.solved?0:branches.length-1,true)
 }
 function lineSteps(){
  const options=pv.branches.map((branch,i)=>{
@@ -429,12 +442,16 @@ function lineSteps(){
   const prefix=i?fields[5]+(fields[1]==='w'?'.':'…'):''
   return btn('lineStep:'+i,`<small>${prefix}</small>${esc(x.san)}`,i===pv.i?'current':'')
  }).join('')
- return `<div class="branches">${options}</div><div class="lineSteps">${steps}</div>`
+ const more=pv.rows.length<13&&!pv.branches[pv.index].complete&&!pv.rows.at(-1).san.endsWith('#')
+ return `<div class="branches">${options}</div><div class="lineSteps">${steps}${more?btn('extendLine','Extend line','link','Ask Stockfish for more moves'):''}</div>`
 }
 function lineBubble(){
  const branch=pv.branches[pv.index],r=pv.rows[pv.i]
  const special=r.san.endsWith('#')?'Checkmate':r.san.endsWith('+')?'Check':r.san.includes('x')?'Capture':''
  const next=pv.rows[pv.i+1]
- const hint=!pv.i?'Choose a continuation.':r.effect||pv.i===1&&branch.hint||special||(next?'Next · '+next.san:'End of line')
- return bubble(`${branch.title} · ${r.san}`,hint,'',`<span class="evalChip">${pv.i} / ${pv.rows.length-1}</span>`)
+ const first=pv.rows[1].san
+ const heading=branch.instead?`Best · ${first} instead of ${branch.instead}`:`${branch.title} · ${first}`
+ const hint=!pv.i?(branch.instead?'Red shows the original move. Green shows the alternative.':branch.explain&&branch.hint||'Before the move'):
+  pv.i===1&&branch.hint||r.effect||special||(next?'Next · '+next.san:'End of line')
+ return bubble(pv.i<=1?heading:`${branch.title} · ${r.san}`,hint,pv.i===1?branch.grade||'':'',`<span class="evalChip">${pv.i} / ${pv.rows.length-1}</span>`)
 }

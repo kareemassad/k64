@@ -188,20 +188,39 @@ fn review_and_drills() {
     assert_eq!(g["level"], 1);
     assert_eq!(g["data"][16]["grade"], "Blunder");
     assert_eq!(g["data"][16]["theme"], "Loose piece");
+    let list = |mode: &str| f.call("insights", json!(["", {"mode":mode}]));
+    assert_eq!(list("new")["total"], 1);
+    assert_eq!(f.call("stats", json!([]))["fresh"], 1);
     assert_eq!(
         f.call("answer", json!([1, 16, "e6d5", false]))["correct"],
         false
     );
+    assert_eq!(list("new")["total"], 0);
+    assert_eq!(list("new")["group"], json!([]));
+    assert_eq!(list("missed")["group"][0]["n"], 1);
+    assert_eq!(list("solved")["total"], 0);
     assert_eq!(
         f.call("answer", json!([1, 16, "a5d8", false]))["correct"],
         true
     );
-    assert_eq!(f.call("stats", json!([]))["daily"], 1);
+    assert_eq!(f.call("stats", json!([]))["fresh"], 0);
+    assert_eq!(list("missed")["total"], 0);
+    assert_eq!(list("solved")["total"], 1);
+    assert_eq!(list("")["total"], 1);
     assert_eq!(f.call("stats", json!([]))["due"], 0);
     f.call("analyze", json!([1, true]));
     f.idle();
     assert_eq!(f.call("game", json!([1]))["level"], 2);
     assert_eq!(f.call("stats", json!([]))["due"], 0);
+    assert_eq!(list("new")["total"], 0);
+    assert_eq!(list("solved")["total"], 1);
+    db::connect(&f.app.path)
+        .unwrap()
+        .execute("UPDATE drills SET due='2020-01-01'", [])
+        .unwrap();
+    assert_eq!(list("due")["total"], 1);
+    assert_eq!(list("new")["total"], 0);
+    assert_eq!(list("solved")["total"], 1);
 }
 #[test]
 fn comparison_cache() {
@@ -375,7 +394,7 @@ fn depth_queue_and_cancellation() {
     let saved = f.call("review", json!([1]));
     for args in [
         vec![1, 20, 0],
-        vec![1, 20, 5],
+        vec![1, 20, 9],
         vec![1, 15, 1],
         vec![1, 31, 1],
         vec![1, 55, 2],
@@ -389,6 +408,13 @@ fn depth_queue_and_cancellation() {
     }
     assert_eq!(f.call("deepen", json!([1, 20, 1])), true);
     assert_eq!(f.call("deepen", json!([1, 20, 1])), false);
+    // A higher target replaces a pending job. Wait for the first search
+    // to start so this test exercises queueing behind an active job.
+    let start = Instant::now();
+    while f.call("state", json!([]))["depth"]["active"] != true {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(5));
+    }
     assert_eq!(f.call("deepen", json!([1, 22, 1])), true);
     assert_eq!(f.call("state", json!([]))["depth"]["waiting"], 1);
     f.call("stopDepth", json!([]));
@@ -577,7 +603,7 @@ fn depth_batch_reuses_only_matching_history() {
     assert_eq!(score_count(&f), 5);
 }
 #[test]
-#[ignore = "measures four-worker depth 30 on synthetic overlapping game histories"]
+#[ignore = "measures parallel depth 30 on synthetic overlapping game histories"]
 fn benchmark_shared_depth_30() {
     let f = Fixture::new();
     let workers = k64::depth::worker_limit();
@@ -680,4 +706,283 @@ fn stopped_depth_batch_preserves_checkpoints_without_grading_partial_games() {
     assert_eq!(reused, n);
     assert_eq!(f.call("game", json!([1]))["level"], 16);
     again.stop();
+}
+
+#[test]
+#[ignore = "times a cold batch at full depth 30"]
+fn benchmark_cold_batch_depth_30() {
+    let workers = std::env::var("K64_BENCH_WORKERS")
+        .map_or(4, |s| s.parse::<usize>().unwrap())
+        .min(k64::depth::worker_limit());
+    let f = Fixture::new();
+    for (name, fen, moves) in [
+        (
+            "Start",
+            "rnb1kbnr/ppp1pppp/8/q7/8/2N5/PPPP1PPP/R1BQKBNR w KQkq - 2 4",
+            "4. d4 Nf6 5. Nf3 c6 6. Bc4",
+        ),
+        (
+            "Finish",
+            "rn2kb1r/pp2pppp/2p2n2/q4b2/2BP4/2N2N2/PPP2PPP/R1BQK2R w KQkq - 2 7",
+            "7. Bd2 e6 8. Nd5 exd5 9. Bxa5",
+        ),
+    ] {
+        f.add(
+            &format!(
+                "[White \"{name}\"]\n[Black \"Study\"]\n[SetUp \"1\"]\n[FEN \"{fen}\"]\n\n{moves} *"
+            ),
+            "",
+        );
+    }
+    assert_eq!(score_count(&f), 0);
+    let start = Instant::now();
+    assert_eq!(f.call("batchDepth", json!([0, "", "", {}, 30, workers])), 2);
+    depth_idle(&f);
+    let elapsed = start.elapsed();
+    assert_eq!(score_count(&f), 12);
+    for id in [1, 2] {
+        let game = f.call("game", json!([id]));
+        assert_eq!(game["level"], 30);
+        for row in game["data"].as_array().unwrap() {
+            assert_eq!(row["depth"], 30);
+            println!(
+                "{} {} {} {}",
+                row["cp"], row["pv"][0], row["grade"], row["depth"]
+            );
+        }
+    }
+    println!("Cold, {workers} workers, 12 positions at depth 30 in {elapsed:?}");
+}
+
+#[test]
+fn pipelined_games_share_each_search_and_match_serial_grades() {
+    let f = Fixture::new();
+    depth_sample(&f, "Alpha", "exd5");
+    depth_sample(&f, "Beta", "Qd8");
+    depth_sample(&f, "Gamma", "exd5");
+    let db = db::connect(&f.app.path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_duplicate BEFORE UPDATE ON depth_scores
+         WHEN new.depth = old.depth BEGIN SELECT RAISE(ABORT, 'duplicate search'); END;",
+    )
+    .unwrap();
+    let workers = k64::depth::worker_limit();
+    assert_eq!(f.call("batchDepth", json!([0, "", "", {}, 16, workers])), 3);
+    depth_idle(&f);
+    assert_eq!(score_count(&f), 5);
+    let serial = Fixture::new();
+    for (i, line) in ["exd5", "Qd8", "exd5"].iter().enumerate() {
+        let actual = f.call("game", json!([i + 1]));
+        assert_eq!(actual["level"], 16, "{}", f.call("state", json!([])));
+        if i < 2 {
+            depth_sample(&serial, &format!("Single{i}"), line);
+            assert_eq!(serial.call("batchDepth", json!([0, "", "", {}, 16, 1])), 1);
+            depth_idle(&serial);
+        }
+        assert_eq!(
+            actual["data"],
+            serial.call("game", json!([i % 2 + 1]))["data"]
+        );
+    }
+}
+
+#[test]
+#[ignore = "times quick batch reviews in a temporary database using a read-only library sample"]
+fn benchmark_library_batch() {
+    let f = Fixture::new();
+    let archive = rusqlite::Connection::open_with_flags(
+        std::env::var_os("K64_TEST_ARCHIVE").expect("Set K64_TEST_ARCHIVE"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let mut stmt = archive
+        .prepare("SELECT data,side FROM games WHERE level=0 ORDER BY id LIMIT 12")
+        .unwrap();
+    let db = db::connect(&f.app.path).unwrap();
+    let mut positions = 0;
+    for (i, r) in stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .unwrap()
+        .enumerate()
+    {
+        let (data, side) = r.unwrap();
+        positions += serde_json::from_str::<Vec<V>>(&data).unwrap().len();
+        db.execute("INSERT INTO games(id,white,black,opening,eco,played,source,result,side,data) VALUES(?1,'A','B','','','','PGN','*',?2,?3)",rusqlite::params![(i+1) as i64,side,data]).unwrap();
+    }
+    drop(stmt);
+    drop(archive);
+    let workers = std::env::var("K64_BENCH_WORKERS").map_or(1, |s| s.parse::<usize>().unwrap());
+    let t = Instant::now();
+    let added = f
+        .call("all", json!([0, "", "", {}, workers]))
+        .as_u64()
+        .unwrap();
+    assert!(added > 0);
+    while f.call("state", json!([]))["queued"] != 0 {
+        assert!(t.elapsed() < Duration::from_secs(300));
+        thread::sleep(Duration::from_millis(20));
+    }
+    let elapsed = t.elapsed();
+    let stats = f.call("stats", json!([]));
+    assert_eq!(stats["done"], added, "{}", f.call("state", json!([])));
+    let verified:i64=db.query_row("SELECT COUNT(*) FROM games,json_each(games.data) AS row WHERE json_extract(row.value,'$.checked')=1",[],|r|r.get(0)).unwrap();
+    println!(
+        "{workers} requested, {added} games, {positions} positions, {verified} checked moves, {} drills in {elapsed:?}",
+        stats["due"]
+    );
+}
+
+#[test]
+fn parallel_quick_reviews_cover_every_move_and_respect_queue_controls() {
+    let f = Fixture::new();
+    let games = (0..6)
+        .map(|i| LESSON.replace("\"White\"", &format!("\"User{i}\"")))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    f.add(&games, "");
+    let workers = k64::depth::worker_limit().min(2);
+    let all = json!([0, "", "", {}, workers]);
+    for n in [0, 9] {
+        assert!(
+            f.app
+                .call("all", json!([0, "", "", {}, n]).as_array().unwrap().clone())
+                .is_err()
+        );
+    }
+    assert_eq!(f.call("all", all.clone()), 6);
+    let start = Instant::now();
+    loop {
+        let s = f.call("state", json!([]));
+        if s["batchActive"] == workers {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "{s}");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(f.call("pauseBatch", json!([true])), true);
+    assert_eq!(f.call("all", all.clone()), 0);
+    f.call("clear", json!([]));
+    f.idle();
+    assert_eq!(f.call("stats", json!([]))["done"], workers);
+    assert_eq!(f.call("all", all), 6 - workers);
+    f.idle();
+    let first = f.call("game", json!([1]));
+    assert_eq!(first["level"], 1);
+    let moves = first["data"].as_array().unwrap();
+    assert_eq!(moves.len(), 18);
+    assert!(
+        moves
+            .iter()
+            .all(|row| row["depth"].as_u64().is_some_and(|d| d > 0))
+    );
+    assert_eq!(moves[16]["checked"], true);
+    for i in 2..=6 {
+        let other = f.call("game", json!([i]));
+        assert_eq!(first["data"], other["data"]);
+    }
+    assert_eq!(f.call("stats", json!([]))["due"], 6);
+    assert_eq!(f.call("state", json!([]))["batchActive"], 0);
+}
+
+#[test]
+fn saved_lines_and_repeated_tries_work_without_an_engine() {
+    let f = Fixture::new();
+    f.add(LESSON, "");
+    let g = f.call("review", json!([1]));
+    let rows = g["data"].as_array().unwrap();
+    let db = db::connect(&f.app.path).unwrap();
+    let offline = k64::engine::Pool::new(f._folder.path().join("no-engine"));
+    let answer = |token| k64::engine::answer(&db, &offline, rows, 16, token);
+    let best = answer("a5d8").unwrap();
+    assert_eq!(best["correct"], true);
+    assert_eq!(best["position"]["pv"][0], rows[15]["pv"][1]);
+    let miss = answer("e6d5").unwrap();
+    assert_eq!(miss["correct"], false);
+    assert_eq!(miss["position"]["pv"], rows[16]["pv"]);
+    assert_eq!(miss["position"]["fen"], rows[16]["fen"]);
+    assert_eq!(answer("e6e3").unwrap()["illegal"], true);
+    let alt = "a5a6";
+    assert!(answer(alt).is_err());
+    let first = f.call("answer", json!([1, 16, alt, true]));
+    assert_eq!(answer(alt).unwrap(), first);
+    assert_eq!(f.call("stats", json!([]))["fresh"], 0);
+    assert_eq!(
+        f.call("insights", json!(["",{"mode":"missed"}]))["total"],
+        1
+    );
+    let seed = json!(["a5d8"]);
+    let extended = f.call("continuation", json!([1, 15, seed]));
+    assert!(extended.as_array().unwrap().len() > 1);
+    assert_eq!(
+        k64::engine::continuation(
+            &db,
+            &offline,
+            History::at(rows, 15).unwrap(),
+            seed.as_array().unwrap()
+        )
+        .unwrap(),
+        extended
+    );
+}
+
+#[test]
+fn patterns_distinguish_games_from_positions_and_result_samples() {
+    let f = Fixture::new();
+    let db = db::connect(&f.app.path).unwrap();
+    db.execute_batch(
+        "
+        WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<22)
+        INSERT INTO games(id,eco,opening,side,result,level,played,data)
+        SELECT x,'B01','Scandinavian Defense','w',
+            CASE x WHEN 1 THEN '*' WHEN 2 THEN '1/2-1/2' ELSE '1-0' END,
+            x<>22, CASE WHEN x<21 THEN date('2025-01-01','+'||x||' days') ELSE '' END,
+            '[{},{},{},{\"san\":\"Bc4\",\"number\":2}]' FROM n;
+        INSERT INTO games(id,eco,opening,side,result,level,data) VALUES
+            (23,'B01','Scandinavian Defense','b','0-1',1,'[]'),
+            (24,'C40','King pawn','w','0-1',1,'[]');
+        INSERT INTO drills(game,ply,theme,dropby,due,box) VALUES
+            (1,3,'Fork',15,'2024-02-02',1),(1,23,'Fork',18,'',0),
+            (11,3,'Fork',20,'2024-01-01',0),(12,43,'Fork',20,'',0),
+            (21,65,'Fork',20,'',0),(23,4,'Exchange',15,'',0),(24,5,'Fork',18,'',0);
+        INSERT INTO positions VALUES('start',1,2),('end',1,3),('start',11,2),('end',11,3),
+            ('start',12,42),('other',12,43);",
+    )
+    .unwrap();
+    let p = f.call("patterns", json!(["B01", "w", ""]));
+    assert_eq!(p["summary"], json!({"total":22,"reviewed":21,"dated":20}));
+    assert_eq!(p["window"], 10);
+    assert_eq!(p["themes"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        p["focus"],
+        json!({"theme":"Fork","games":4,"fresh":3,"missed":1,
+        "early":2,"middle":0,"late":1,"long":1,"recent":2,"previous":1})
+    );
+    assert_eq!(p["example"]["repeats"], 2);
+    assert_eq!(p["example"]["san"], "Bc4");
+    let practice = |game, ply| {
+        f.call(
+            "insights",
+            json!(["Fork", {
+                "mode":"new", "eco":"B01", "side":"w", "game":game, "ply":ply
+            }]),
+        )
+    };
+    assert_eq!(practice(12, 43)["items"][0]["game"], 12);
+    assert_eq!(practice(1, 3)["items"][0]["game"], 21);
+    let score = p["scores"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["eco"] == "B01" && s["side"] == "w")
+        .unwrap();
+    assert_eq!(score["finished"], 21);
+    assert_eq!(score["wins"], 20);
+    assert_eq!(score["draws"], 1);
+    let empty = f.call("patterns", json!(["C40", "b", "Fork"]));
+    assert!(empty["focus"].is_null());
+    assert!(empty["example"].is_null());
+    assert_eq!(
+        f.call("patterns", json!(["", "", "Exchange"]))["focus"]["games"],
+        1
+    );
 }

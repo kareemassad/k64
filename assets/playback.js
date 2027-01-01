@@ -27,8 +27,8 @@ function togglePlayback(){
   if(modal.open||$('.more[open]'))return
   const at=pv?++pv.i:++ply
   if(at>=end)stopPlayback()
-  render()
- },pv?900:1350)
+  render(235)
+ },pv?1100:1350)
  render()
 }
 function playTo(target){
@@ -37,13 +37,13 @@ function playTo(target){
   ply=target
   return render()
  }
- const interval=Math.max(70,Math.min(180,1750/distance))
+ const interval=650
  return new Promise(resolve=>{
   transit={target,interval,resolve}
   const tick=()=>{
    if(!isGuide()||drill||pv)return stopPlayback()
    if(modal.open||$('.more[open]'))return
-   const duration=interval*.8
+   const duration=240
    if(++ply===target)stopPlayback()
    render(duration)
   }
@@ -103,15 +103,17 @@ function paintPosition(el,row,duration){
  }
  el.querySelectorAll('.last').forEach(s=>s.classList.remove('last'))
  el.querySelector('.badge')?.remove()
- el.querySelector('.arrow')?.remove()
+ el.querySelectorAll('.arrow,.lineCue').forEach(node=>node.remove())
  if(row.uci){
   const dst=square(row.uci.slice(2,4))
   square(row.uci.slice(0,2)).classList.add('last')
   dst.classList.add('last')
   if(!pv)dst.insertAdjacentHTML('beforeend',badge(!g.id&&ply===15?'Idea':row.grade,'badge'))
  }
+ if(pv)el.insertAdjacentHTML('beforeend',lineCue())
  if(!pv&&!g.id&&ply===15)el.insertAdjacentHTML('beforeend',boardArrow(['d2','a5']))
  rememberBoard(el,row)
+ paintMarks(el)
  for(const [from,to] of moving)slidePiece(from,to,duration)
 }
 function syncWalk(row,duration){
@@ -136,7 +138,9 @@ function syncWalk(row,duration){
   related.dataset.ply=ply
  }else{
   $('.lineSteps .current')?.classList.remove('current')
-  $(`[data-act="lineStep:${pv.i}"]`)?.classList.add('current')
+  const current=$(`[data-act="lineStep:${pv.i}"]`)
+  current?.classList.add('current')
+  current?.scrollIntoView({block:'nearest',inline:'nearest'})
  }
  const panel=$('.guidedPanel')
  panel.classList.toggle('playing',!!autoplay)

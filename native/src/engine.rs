@@ -6,11 +6,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc,
-    },
+    sync::{Mutex, mpsc},
     time::{Duration, Instant},
 };
 
@@ -38,6 +34,16 @@ impl Pool {
             lock.take();
         }
         r
+    }
+    pub(super) fn run_batch<T>(
+        &self,
+        slot: &mut Option<Engine>,
+        f: impl FnOnce(&mut Engine) -> Result<T>,
+    ) -> Result<T> {
+        if slot.is_none() {
+            *slot = Some(Engine::with_hash(&self.path, 32)?);
+        }
+        f(slot.as_mut().unwrap())
     }
     pub fn expire(&self) {
         if let Ok(mut lock) = self.current.try_lock() {
@@ -235,7 +241,7 @@ impl Engine {
             } else {
                 score
             };
-            let pv: Vec<_> = p[start..].iter().take(6).map(|s| json!(s)).collect();
+            let pv: Vec<_> = p[start..].iter().take(12).map(|s| json!(s)).collect();
             let mut row = json!({"cp":cp,"mate":mate,"depth":val("depth"),"pv":pv});
             if let Some(report) = report {
                 row["line"] = json!(variation(b, &pv)?);
@@ -333,9 +339,12 @@ pub fn review(
     sf: &mut Engine,
     rows: &mut [V],
     deep: bool,
+    batch: bool,
     mut progress: impl FnMut(usize, bool) -> Result<()>,
 ) -> Result<()> {
-    sf.configure(false, 1, false)?;
+    // A batch uses one thread per game. Reset once per game to make
+    // results independent of the worker and its previous assignments.
+    sf.configure(batch, 1, batch)?;
     let (nodes, verify) = if deep {
         (140000, 550000)
     } else {
@@ -447,7 +456,7 @@ fn cached_score(db: &rusqlite::Connection, key: &[u8; 32], depth: usize) -> Resu
         }))
 }
 
-fn checkpoint(db: &rusqlite::Connection, key: &[u8; 32], score: &V) -> Result<()> {
+pub(super) fn checkpoint(db: &rusqlite::Connection, key: &[u8; 32], score: &V) -> Result<()> {
     db.prepare_cached(
         "INSERT INTO depth_scores(prefix,depth,score) VALUES(?1,?2,?3)
         ON CONFLICT(prefix) DO UPDATE SET depth=excluded.depth,score=excluded.score
@@ -461,131 +470,175 @@ fn checkpoint(db: &rusqlite::Connection, key: &[u8; 32], score: &V) -> Result<()
     Ok(())
 }
 
-impl Pool {
-    // Keep engines across queued games. Fresh hashes keep search independent
-    // of worker assignment. Checkpoint exact scores, never provisional grades.
-    pub(super) fn review_depth(
-        &self,
-        rows: &mut [V],
-        depth: usize,
-        workers: usize,
-        engines: &mut Vec<Option<Engine>>,
-        path: &Path,
-        cancelled: impl Fn() -> bool + Sync,
-        progress: impl Fn(usize, usize) + Sync,
-    ) -> Result<()> {
-        ensure!(
-            (1..=4).contains(&workers) && crate::depth::DEPTHS.contains(&depth),
-            "Invalid review settings"
-        );
-        let next = AtomicUsize::new(0);
-        let failed = AtomicBool::new(false);
-        let stop = || failed.load(Ordering::Relaxed) || cancelled();
-        let limits = format!("go depth {depth}");
-        let mut scores = Vec::with_capacity(rows.len());
-        let mut missing = Vec::new();
+pub(super) type ScoreKey = [u8; 32];
+
+// Retain one cursor per game. The queue sends a history only when a worker
+// is free, so long games don't keep a copy of every prefix in memory.
+pub(super) struct DepthReview {
+    game: V,
+    todo: std::collections::VecDeque<(usize, ScoreKey)>,
+    waiting: std::collections::HashMap<ScoreKey, usize>,
+    cursor: History,
+    at: usize,
+    pub cached: usize,
+    pub total: usize,
+}
+impl DepthReview {
+    pub fn prepare(db: &rusqlite::Connection, mut game: V, depth: usize) -> Result<Self> {
+        let rows = game["data"].as_array_mut().context("Missing moves")?;
+        let total = rows.len();
+        let cursor = History::at(rows, 0)?;
+        let mut pos = cursor.clone();
+        let mut todo = std::collections::VecDeque::new();
+        let mut waiting = std::collections::HashMap::new();
         let mut cached = 0;
-        let db = crate::db::connect(path)?;
-        let mut pos = History::at(rows, 0)?;
-        for (i, r) in rows.iter().enumerate() {
-            ensure!(!stop(), "Search cancelled");
+        for (i, r) in rows.iter_mut().enumerate() {
             if i > 0 {
                 pos.push(r["uci"].as_str().context("Invalid game move")?)?;
             }
             ensure!(fen(&pos.board) == r["fen"], "Position does not match game");
-            if pos.terminal() {
-                scores.push((i, terminal_score(&pos.board)));
+            let score = if pos.terminal() {
+                terminal_score(&pos.board)
+            } else {
+                let key = score_key(&pos);
+                let Some(score) = cached_score(db, &key, depth)? else {
+                    todo.push_back((i, key));
+                    waiting.insert(key, i);
+                    continue;
+                };
+                cached += 1;
+                score
+            };
+            r.as_object_mut()
+                .context("Invalid row")?
+                .extend(score.as_object().unwrap().clone());
+        }
+        Ok(Self {
+            game,
+            todo,
+            waiting,
+            cursor,
+            at: 0,
+            cached,
+            total,
+        })
+    }
+
+    pub fn needs(&self, key: &ScoreKey) -> bool {
+        self.waiting.contains_key(key)
+    }
+
+    pub fn done(&self) -> usize {
+        self.total - self.waiting.len()
+    }
+
+    pub fn next(&mut self) -> Result<Option<(ScoreKey, History)>> {
+        while let Some((i, key)) = self.todo.pop_front() {
+            if !self.waiting.contains_key(&key) {
                 continue;
             }
-            let key = score_key(&pos);
-            if let Some(score) = cached_score(&db, &key, depth)? {
-                cached += 1;
-                scores.push((i, score));
-            } else {
-                missing.push((i, key));
+            while self.at < i {
+                self.at += 1;
+                self.cursor.push(
+                    self.game["data"][self.at]["uci"]
+                        .as_str()
+                        .context("Missing move")?,
+                )?;
             }
+            return Ok(Some((key, self.cursor.clone())));
         }
-        drop(db);
-        progress(scores.len(), cached);
-        let finished = AtomicUsize::new(scores.len());
-        engines.resize_with(workers, || None);
-        let worker = |slot: &mut Option<Engine>| -> Result<Vec<(usize, V)>> {
-            let db = crate::db::connect(path)?;
-            let mut pos = History::at(rows, 0)?;
-            let mut at = 0;
-            let mut scores = Vec::new();
-            loop {
-                ensure!(!stop(), "Search cancelled");
-                let Some(&(i, key)) = missing.get(next.fetch_add(1, Ordering::Relaxed)) else {
-                    break;
-                };
-                while at < i {
-                    at += 1;
-                    pos.push(rows[at]["uci"].as_str().context("Invalid game move")?)?;
-                }
-                if slot.is_none() {
-                    *slot = Some(Engine::with_hash(&self.path, 32)?);
-                }
-                let engine = slot.as_mut().unwrap();
-                engine.configure(true, 1, true)?;
-                let result = engine
-                    .search_with_limits(&pos, &limits, true, &stop, None)?
-                    .remove(0);
-                ensure!(
-                    result["depth"].as_u64().unwrap_or(0) >= depth as u64,
-                    "Stockfish ended before depth {depth} at position {i}"
-                );
-                checkpoint(&db, &key, &result)?;
-                scores.push((i, result));
-                progress(finished.fetch_add(1, Ordering::Relaxed) + 1, cached);
-            }
-            Ok(scores)
-        };
-        std::thread::scope(|scope| -> Result<()> {
-            let mut handles = Vec::new();
-            for slot in engines.iter_mut().take(missing.len()) {
-                let failed = &failed;
-                let worker = &worker;
-                handles.push(std::thread::Builder::new().spawn_scoped(scope, move || {
-                    let result = worker(slot);
-                    if result.is_err() {
-                        failed.store(true, Ordering::Relaxed);
-                    }
-                    result
-                })?);
-            }
-            for handle in handles {
-                scores.extend(
-                    handle
-                        .join()
-                        .map_err(|_| anyhow::anyhow!("Review worker failed"))??,
-                );
-            }
-            Ok(())
-        })?;
-        ensure!(scores.len() == rows.len() && !stop(), "Incomplete review");
-        for (i, result) in scores {
-            rows[i]
+        Ok(None)
+    }
+
+    pub fn accept(&mut self, key: &ScoreKey, result: &V) -> Result<()> {
+        if let Some(i) = self.waiting.remove(key) {
+            self.game["data"][i]
                 .as_object_mut()
                 .context("Invalid row")?
-                .extend(result.as_object().unwrap().clone());
+                .extend(result.as_object().context("Invalid score")?.clone());
         }
-        grade(rows, &vec![true; rows.len()])
+        Ok(())
+    }
+
+    pub fn save(mut self, db: &mut rusqlite::Connection, depth: usize) -> Result<()> {
+        ensure!(self.waiting.is_empty(), "Incomplete review");
+        let rows = self.game["data"].as_array_mut().context("Missing moves")?;
+        grade(rows, &vec![true; self.total])?;
+        crate::db::save(db, &self.game, depth as i64)
     }
 }
-// Keep compact saved reviews. Extend only the line the player is watching,
-// preserving the reviewed moves and the actual game's repetition history.
-pub fn continuation(pool: &Pool, mut pos: History, seed: &[V]) -> Result<V> {
+
+impl Pool {
+    pub(super) fn depth_score(
+        &self,
+        slot: &mut Option<Engine>,
+        pos: &History,
+        depth: usize,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<V> {
+        if slot.is_none() {
+            *slot = Some(Engine::with_hash(&self.path, 32)?);
+        }
+        let engine = slot.as_mut().unwrap();
+        engine.configure(true, 1, true)?;
+        let result = engine
+            .search_with_limits(pos, &format!("go depth {depth}"), true, stop, None)?
+            .remove(0);
+        ensure!(
+            result["depth"].as_u64().unwrap_or(0) >= depth as u64,
+            "Stockfish ended before depth {depth}"
+        );
+        Ok(result)
+    }
+}
+// Only unreviewed alternatives and explicit extensions need a fresh search.
+// Cache the score by exact history, separately from fixed-depth reviews.
+fn practice_score(db: &rusqlite::Connection, pool: &Pool, pos: &History) -> Result<V> {
+    use rusqlite::OptionalExtension;
+    use sha2::{Digest, Sha256};
+    if pos.terminal() {
+        return Ok(terminal_score(&pos.board));
+    }
+    let key = format!(
+        "practice-sf19-64m-160k-v1-{:x}",
+        Sha256::digest(pos.command.as_bytes())
+    );
+    let cached: Option<String> = db
+        .query_row("SELECT data FROM coaching WHERE cache_key=?", [&key], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    if let Some(raw) = cached {
+        if let Ok(value) = serde_json::from_str::<V>(&raw) {
+            if value["cp"].is_i64() && value["pv"][0].is_string() {
+                return Ok(value);
+            }
+        }
+    }
+    let score = pool.run(|sf| {
+        sf.configure(true, 1, true)?;
+        sf.eval(pos, 160_000)
+    })?;
+    db.execute(
+        "INSERT OR REPLACE INTO coaching(cache_key,data) VALUES(?,?)",
+        rusqlite::params![key, score.to_string()],
+    )?;
+    Ok(score)
+}
+
+pub fn continuation(
+    db: &rusqlite::Connection,
+    pool: &Pool,
+    mut pos: History,
+    seed: &[V],
+) -> Result<V> {
     const LIMIT: usize = 12;
     let start = fen(&pos.board);
     let mut line = Vec::new();
     let mut moves = seed.to_vec();
     while line.len() < LIMIT && !pos.terminal() {
         if moves.is_empty() {
-            let score = pool.run(|sf| {
-                sf.configure(true, 1, false)?;
-                sf.eval(&pos, 160_000)
-            })?;
+            let score = practice_score(db, pool, &pos)?;
             moves = score["pv"].as_array().cloned().unwrap_or_default();
             if moves.is_empty() {
                 break;
@@ -602,7 +655,13 @@ pub fn continuation(pool: &Pool, mut pos: History, seed: &[V]) -> Result<V> {
     preview(&start, &line)
 }
 
-pub fn answer(pool: &Pool, rows: &[V], ply: usize, token: &str) -> Result<V> {
+pub fn answer(
+    db: &rusqlite::Connection,
+    pool: &Pool,
+    rows: &[V],
+    ply: usize,
+    token: &str,
+) -> Result<V> {
     if ply == 0 || ply >= rows.len() {
         bail!("Invalid drill")
     }
@@ -616,23 +675,36 @@ pub fn answer(pool: &Pool, rows: &[V], ply: usize, token: &str) -> Result<V> {
         json!({"correct":true,"san":SanPlus::from_move(pos.board.clone(),m).to_string()});
     let mut actual = pos.clone();
     actual.push(token)?;
-    let (reference, scored) = pool.run(|e| {
-        e.configure(true, 1, true)?;
-        let reference = if token != best {
-            let mut ideal = pos.clone();
-            ideal.push(best)?;
-            let score = e.eval(&ideal, 160000)?;
-            e.configure(true, 1, true)?;
-            Some(score)
+    let played = &rows[ply];
+    let (scored, drop) = if token == best {
+        // The root score evaluates this exact line. Strip the move just made.
+        let score = if actual.terminal() {
+            terminal_score(&actual.board)
         } else {
-            None
+            let tail = &prior["pv"].as_array().context("Missing answer line")?[1..];
+            let mate = prior["mate"].as_i64().map(|n| {
+                if (n > 0) == pos.board.turn().is_white() {
+                    n - n.signum()
+                } else {
+                    n
+                }
+            });
+            json!({"cp":prior["cp"],"mate":mate,"pv":tail,"line":variation(&actual.board,tail)?})
         };
-        Ok((reference, e.eval(&actual, 160000)?))
-    })?;
-    let drop = reference
-        .as_ref()
-        .map(|a| loss(a, &scored, pos.board.turn().is_white()))
-        .unwrap_or(0.);
+        (score, 0.)
+    } else if played["uci"] == token && played["checked"] == true && played["cp"].is_i64() {
+        (
+            played.clone(),
+            loss(prior, played, pos.board.turn().is_white()),
+        )
+    } else {
+        let mut ideal = pos.clone();
+        ideal.push(best)?;
+        let reference = practice_score(db, pool, &ideal)?;
+        let scored = practice_score(db, pool, &actual)?;
+        let drop = loss(&reference, &scored, pos.board.turn().is_white());
+        (scored, drop)
+    };
     result["correct"] = json!(drop <= 2.);
     result["grade"] = json!(if token == best {
         "Best"

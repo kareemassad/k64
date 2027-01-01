@@ -1,9 +1,10 @@
 'use strict'
 const minDepth=16,maxDepth=30
+const workerHint=n=>n===1?'Lowest memory use':`${n} processes · ${n*32} MiB hash`
 function readDepthOptions(){
  try{
   const v=JSON.parse(localStorage.getItem('review-depth'))
-  if(Number.isInteger(v?.target)&&v.target>=minDepth&&v.target<=maxDepth&&[1,2,3,4].includes(v.workers))
+  if(Number.isInteger(v?.target)&&v.target>=minDepth&&v.target<=maxDepth&&Number.isInteger(v.workers)&&v.workers>=1&&v.workers<=8)
    return {target:v.target,workers:v.workers,auto:v.auto===true}
  }catch{}
  return {target:20,workers:2,auto:true}
@@ -55,12 +56,12 @@ function updateDepthPanel(s){
  slider.style.setProperty('--percent',`${100*(target-minDepth)/(maxDepth-minDepth)}%`)
  for(const p of modal.querySelectorAll('[data-depth]'))p.setAttribute('aria-pressed',Number(p.dataset.depth)===target)
  const note=$('#depthNote')
- note.textContent=target>=26?'Very slow for a full game. Best for a single position.':
+ note.textContent=target>=26?'Long search. Each completed position is saved.':
   target>=23?'A longer search for difficult positions.':
   target>=19?'A good balance for full-game reviews.':'A faster pass for short study sessions.'
  note.classList.toggle('caution',target>=26)
  const workers=Number($('#depthWorkers :checked').value)
- $('#workerNote').textContent=workers===1?'Lowest memory use':`${workers} positions at once · more memory`
+ $('#workerNote').textContent=workerHint(workers)
  $('#depthJob').hidden=!d
  if(d){
   $('#jobLabel').textContent=`${d.game===g.id?'This game':'Another game'} · Depth ${d.target}`

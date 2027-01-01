@@ -36,20 +36,21 @@ const move=r=>r.ply?`${r.number}${r.white?'.':'...'} ${r.san}`:'Start'
 const ev=r=>r.cp==null?'':r.mate!=null?(r.mate===0?'Mate':(r.mate<0?'−':'')+'M'+Math.abs(r.mate)):(r.cp>0?'+':'')+(r.cp/100).toFixed(2)
 const mainTitle=g=>esc(g.opening.split(':')[0])
 function nav(){
- $('#nav').innerHTML=['Library','Review','Patterns','Train'].map(k=>btn('nav:'+k,icon(k)+k+(k==='Train'&&stats.due?` <small>${stats.due}</small>`:''),k===screen?'on':'')).join('')
+ $('#nav').innerHTML=['Library','Review','Patterns','Train'].map(k=>btn('nav:'+k,icon(k)+k+(k==='Train'&&stats.fresh?` <small>${stats.fresh}</small>`:''),k===screen?'on':'')).join('')
  $('#total').textContent=`${stats.done} / ${stats.total} games reviewed`
- $('#goal').innerHTML=`<svg viewBox="0 0 24 24" width="22" height="22"><circle cx="12" cy="12" r="9" fill="none" stroke="#3e405a" stroke-width="3"/><circle cx="12" cy="12" r="9" fill="none" stroke="#ffb57a" stroke-width="3" pathLength="5" stroke-dasharray="${Math.min(stats.daily,5)} 5" transform="rotate(-90 12 12)"/></svg> ${stats.daily} / 5 today`
 }
 function board(){
- const r=drill?.played||pv?.rows[pv.i]||g.data[ply],marks=[r.uci.slice(0,2),r.uci.slice(2,4)]
+ const r=drill?.preview||drill?.played||pv?.rows[pv.i]||g.data[ply],marks=[r.uci.slice(0,2),r.uci.slice(2,4)]
  const arrangement=layoutOf(r)
  let cells=''
  for(let i=0;i<64;i++){
    let j=flip?63-i:i,rank=8-(j>>3),file='abcdefgh'[j%8],name=file+rank,p=arrangement[j]
    let pic=p==='.'?'':`<img src="${pieceSrc(p)}" draggable="false">`
+   const result=drill?.played&&marks[1]===name?(drill.solved?'rightTry':'wrongTry'):''
    let grade=!drill&&!g.id&&ply===15?'Idea':r.grade
-   cells+=`<div data-square="${name}" class="sq ${(i%8+(i>>3))%2?'dark':''} ${marks.includes(name)?'last':''}">${i%8?'':`<span class="coord">${rank}</span>`}${i<56?'':`<span class="coord file">${file}</span>`}${pic}${!pv&&(!drill||drill.played)&&marks[1]===name?badge(grade,'badge'):''}</div>`
+   cells+=`<div data-square="${name}" class="sq ${result} ${(i%8+(i>>3))%2?'dark':''} ${marks.includes(name)?'last':''}">${i%8?'':`<span class="coord">${rank}</span>`}${i<56?'':`<span class="coord file">${file}</span>`}${pic}${result?`<span class="tryMark" role="img" aria-label="${drill.solved?'Correct':'Try again'}">${drill.solved?'✓':'×'}</span>`:!pv&&!drill&&marks[1]===name?badge(grade,'badge'):''}</div>`
  }
+ if(pv)cells+=lineCue()
  const regular=!drill&&!pv,showGrade=regular&&!coachingView()&&!isGuide()
  const best=g.data[ply-1]?.pv?.[0]
  if(showGrade&&r.drop>=5&&best)cells+=boardArrow([best.slice(0,2),best.slice(2,4)])
@@ -74,6 +75,7 @@ function render(duration=145){
    const side=!g.level?waiting():guide.page==='walk'?walk():summary()
    content.innerHTML=`<div class="workspace guided">${board()}<section class="panel guidedPanel${autoplay?' playing':''}">${side}</section></div>`
    rememberBoard($('.board'),row)
+   paintMarks()
   }
   centerMove()
   if(g.level&&!transit&&guide.topic==null&&guide.page==='walk'&&!pv&&!drill&&momentsList().includes(ply))guide.seen.add(ply)
@@ -84,17 +86,22 @@ function render(duration=145){
  nav()
  let body,actions='',r=g.data[ply]
  if(drill){
-  const status=drill.solved?'Solved':drill.tried?'Try again':(drill.white?'White':'Black')+' to move'
-  const x=g.data[drill.ply]
-  body=`<div class="kicker">${session?`Practice · ${session.index+1} of ${session.cards.length}`:'Practice'}</div>${gap}
-  <h2>${status}</h2><p class="explain">${esc(pending?'Checking…':drill.message||'Find the best move.')}</p>
+  const x=g.data[drill.ply],tried=drill.played
+  const status=pending?'Checking…':tried?drill.solved?drill.reveal?'Solved with help':'Correct!':'Try again':(drill.white?'White':'Black')+' to move'
+  const feedback=tried?(drill.solved?tried.san+' · '+tried.grade:tried.san+' · '+tried.grade):pending?drill.preview?.san||'':drill.message||'Find the best move.'
+  const solved=session?.cards.filter(c=>c.solved).length||0
+  body=`<div class="practicePanel">
+  <div class="kicker">${session?`Puzzle ${session.index+1} / ${session.cards.length} · ${solved} solved`:'Practice'}${session?.streak?`<b class="streak" title="Consecutive first-try solves">${icon('Tactics',14)}${session.streak} in a row</b>`:''}</div>
+  <div class="practiceResult ${tried?drill.solved?'success':'miss':''}" role="status">
+   <h2>${status}</h2><p>${esc(feedback)}</p>
+  </div>
   ${drill.hint||drill.solved?`<div class="coach">${esc(x.theme)} · ${esc(cues[x.theme]||'Look at forcing replies.')}</div>`:''}
-  <div class="studyTools">${drill.tried&&!drill.solved?btn('missTry','Show miss'):''}
-  ${drill.hint||drill.solved?'':btn('trainHint','Hint')}
+  <div class="studyTools">${tried&&!drill.solved?btn('missTry',icon('line',16)+'Show miss'):''}
+  ${drill.hint||drill.solved||tried?'':btn('trainHint','Hint')}
   ${btn('solution',icon('line')+(drill.solved?'Best line':'Show solution'))}</div>
-  ${session?`<div class="roundDots">${session.cards.map((c,i)=>btn('card:'+i,String(i+1),i===session.index?'active':c.solved?'solved':'')).join('')}</div>`:''}
-  ${btn('nav:Train',icon('back')+'Practice list','quiet')}`
-  actions=btn('exit','Review game')+btn('nextDrill',(!session||session.index+1===session.cards.length?'Finish':'Next puzzle')+icon('arrow'),'primary')
+  ${session?`<div class="roundDots">${session.cards.map((c,i)=>btn('card:'+i,c.solved?'✓':String(i+1),[i===session.index?'active':'',c.solved?'solved':c.missed?'missed':''].join(' '),'Puzzle '+(i+1))).join('')}</div>`:''}
+  ${btn('practiceList',icon('back')+'Practice list','quiet')}</div>`
+  actions=btn('exit','Review game')+(tried&&!drill.solved?btn('retryCard',icon('retry')+'Retry','primary'):btn('nextDrill',(!session||session.index+1===session.cards.length?'Finish':'Next puzzle')+icon('arrow'),'primary'))
  }
  else{
   if(tab==='Coach'&&(!context||context.id!==g.id||context.ply!==ply))context={id:g.id,ply,focus:0}
@@ -105,6 +112,7 @@ function render(duration=145){
  const meta=[g.id?g.opening.split(':')[0]:'Guided example',g.played].filter(Boolean).map(esc).join(' · ')
  const title=open?(r.fen.split(' ')[1]==='w'?'White':'Black')+' to move':mainTitle(g)
  content.innerHTML=`<div class="workspace ${normal?'coaching':'variation'}">${board()}<section class="panel rv-side"><div class="page-head"><h2>${title}</h2><div class="muted">${meta}</div></div>${normal?body:'<div class="scroll">'+body+'</div>'}${actions?'<div class="action">'+actions+'</div>':''}</section></div>`
+ paintMarks()
  const selected=$('.moves [aria-current]')
  if(selected) $('.moves').scrollTop=selected.offsetTop-$('.moves').clientHeight/2
  if(open)mountCoach()
@@ -148,8 +156,13 @@ function importForm(){
  if(!modal.open)modal.showModal()
 }
 function assist(){
+ if(drill.solved)return
  drill.reveal=true
- if(session)session.cards[session.index].assisted=true
+ if(session){
+  const card=session.cards[session.index]
+  if(!card.solved)session.streak=0
+  card.assisted=true
+ }
 }
 async function action(act){
  const [a,b,c]=act.split(':'),i=+(b||0)
@@ -170,7 +183,6 @@ async function action(act){
   const {resume,from,back}=pv
   leaveTrial()
   tab=from;ply=back;drill=resume
-  if(drill&&!drill.guided&&!drill.solved)drill.played=null
   return render()
  }
  case 'branch':if(pv&&i!==pv.index)return showBranch(pv,i);return
@@ -192,6 +204,7 @@ async function action(act){
   if(token!==serial)return
   g=obj;guide=orig.guide;ply=orig.ply;flip=orig.flip;return render()
  }
+ case 'extendLine':return extendLine()
  case 'why':return explainMove()
  case 'tab':{
   if(pv)await action('stopLine')
@@ -208,6 +221,7 @@ async function action(act){
  case 'line':return comparedLine(i)
  case 'open':if(modal.open)modal.close();trail=[];importingHere=false;return openGame(i,c===undefined?null:+c)
  case 'drill':return startPractice(i,+c)
+ case 'practiceList':return page('Train')
  case 'ply':return jump(i)
  case 'first':return jump(0)
  case 'back':return jump((pv?.i??ply)-1)
@@ -215,26 +229,28 @@ async function action(act){
  case 'last':return jump(99999)
  case 'flip':flip=!flip;return render()
  case 'exit':if(pv)return action('stopLine');if(pending)return;if(tab==='Coach'&&!pv)return action('tab:Review');stopPlayback();if(drill){ply=drill.ply;if(!drill.guided)flip=g.side==='b'&&!!g.id}pv=drill=null;return render()
- case 'trainHint':assist();drill.hint=true;select(g.data[drill.ply-1].pv[0].slice(0,2));return
- case 'solution':assist();drill.hint=true;return demonstrate()
- case 'missTry':drill.played=drill.lastTry;assist();return demonstrate(true)
+ case 'retryCard':{
+  if(!drill||pending)return
+  const {legal,white,ply:at,reveal,hint}=drill
+  drill={legal,white,ply:at,reveal,hint}
+  ply=at-1
+  return render()
+ }
+ case 'trainHint':if(pending)return;assist();drill.hint=true;select(g.data[drill.ply-1].pv[0].slice(0,2));return
+ case 'solution':if(pending)return;assist();drill.hint=true;return demonstrate()
+ case 'missTry':return demonstrate(true)
  case 'card':return playCard(i)
  case 'nextDrill':return playCard((session?.index??0)+1)
  case 'studyPage':study.offset=Math.max(0,study.offset+i);content.scrollTop=0;return patterns()
- case 'trainScope':study.mode='';return page('Train')
- case 'clearStudy':theme='';study={mode:''};return patterns()
- case 'mode':study.mode=b;study.offset=0;return patterns()
+ case 'trainFocus':return trainFocus(study.focus)
+ case 'patternScope':return patternScope(b,c)
+ case 'moreOpenings':study.expanded=!study.expanded;return patterns()
+ case 'clearStudy':theme='';study={mode:study.mode};content.scrollTop=0;return patterns()
+ case 'mode':study.mode=b;study.offset=0;content.scrollTop=0;return patterns()
  case 'pauseBatch':await call('pauseBatch',!state.paused);return refreshBatch()
- case 'practiceTheme':theme=b;study.mode='';study.offset=0;return patterns()
- case 'selection':case 'full':case 'scope':case 'all':return batchDialog(a,b)
- case 'batch':{
-  const depth=Number($('#batchTarget').value),workers=Number($('#batchWorkers').value)
-  modal.close()
-  const args=[i,...modal.reviewFilter,modal.batchFilters]
-  const added=depth?await call('batchDepth',...args,depth,workers):await call('all',...args)
-  await refreshBatch()
-  return toast(added===1?'1 review queued.':added.toLocaleString()+' reviews queued.')
- }
+ case 'practiceTheme':theme=b;study.offset=0;content.scrollTop=0;return patterns()
+ case 'selection':case 'full':case 'all':return batchDialog(a,b)
+ case 'batch':return submitBatch()
  case 'analyze':return beginReview()
  case 'depth':
   document.querySelector('.more')?.removeAttribute('open')
@@ -251,8 +267,7 @@ async function action(act){
  case 'clear':await call('clear');await refreshBatch();return toast('Waiting reviews cleared. The current game will finish.')
  case 'similar':theme=b;return page('Patterns')
  case 'theme':theme=b;study.offset=0;return patterns()
- case 'examples':return showExamples(b,c)
- case 'opening':filters={};query=focusEco;sideFilter=b;offset=0;return page('Library')
+ case 'opening':filters={};query=study.eco||'';sideFilter=study.side||'';offset=0;return page('Library')
  case 'resetSearch':resetLibrary();return library()
  case 'page':offset+=i;content.scrollTop=0;return library()
  case 'import':return importForm()
@@ -295,21 +310,51 @@ async function play(s){
  if(target!==playable())return
  if(target===context)return compare(u)
  const d=drill
- pending=true;d.message='Checking with Stockfish…';render()
+ const game=g,recorded=game.data[d.ply],prior=game.data[d.ply-1]
+ pending=true;d.selected=null
+ clearMarks()
+ const known=u===prior.pv[0]||u===recorded.uci&&recorded.checked
  try{
-  const result=await call('answer',g.id,d.ply,u,!!d.reveal)
-  if(drill!==d)return
-  d.selected=null;d.tried=true;d.solved=result.correct
-  d.lastTry=result.position
-  if(!d.guided&&session&&d.solved)session.cards[session.index].solved=true
-  d.message=result.correct?result.san+' works.':result.san+' falls short.'
-  if(d.guided){
-   d.message=result.correct?'':result.san+' falls short. Try a different move.'
-   d.played=result.position
-   if(d.solved&&!d.reveal)guide.fixed.add(d.ply)
+  if(!known){
+   const [row]=await call('preview',prior.fen,[u])
+   if(drill!==d)return
+   d.preview=row;render()
+   animateTry(u)
   }
-  if(d.solved){d.hint=true;d.played=result.position;d.best=u===g.data[d.ply-1].pv[0]}
- }catch{d.message="Couldn’t check that move. Try again."}finally{pending=false;if(drill===d)render()}
+  const result=await call('answer',game.id,d.ply,u,!!d.reveal)
+  if(drill!==d)return
+  if(result.illegal)throw Error('Illegal move')
+  d.tried=true;d.solved=result.correct
+  d.played=result.position
+  if(!d.guided&&session){
+   const card=session.cards[session.index]
+   if(d.solved){
+    if(!card.solved&&!card.missed&&!card.assisted){
+     session.streak++
+     session.bestStreak=Math.max(session.bestStreak,session.streak)
+    }
+    card.solved=true
+   }else{
+    card.missed=true
+    session.streak=0
+   }
+  }
+  if(d.guided&&d.solved&&!d.reveal)guide.fixed.add(d.ply)
+  if(d.solved){d.hint=true;d.best=u===prior.pv[0]}
+ }catch{d.message="Couldn’t check that move. Try again."}finally{
+  pending=false
+  const previewed=!!d.preview
+  d.preview=null
+  if(drill===d){
+   render()
+   if(d.played&&!previewed)animateTry(u)
+  }
+ }
+}
+function animateTry(uci){
+ const cell=s=>$('.board [data-square="'+s+'"]')
+ const src=cell(uci.slice(0,2)),dst=cell(uci.slice(2,4))
+ if(src&&dst)slidePiece(src,dst,190)
 }
 function clearSelection(){
  const d=playable()
@@ -321,6 +366,77 @@ function endDrag(){
  start?.cell.classList.remove('dragSource')
  start=null
 }
+
+// Right drag to draw. Persist annotations only on this position, even when
+// the panel rerenders, and redraw them in board coordinates after a flip.
+let marks={key:'',items:new Set()},drawing=null
+function marksKey(){
+ const row=drill?.preview||drill?.played||pv?.rows[pv.i]||g.data[ply]
+ return [g.id,ply,drill?'practice':pv?'line':tab,row.fen].join('|')
+}
+function coloredArrow(uci,color){
+ return boardArrow([uci.slice(0,2),uci.slice(2,4)]).replace('class="arrow"',`class="markArrow ${color}"`)
+}
+function lineCue(){
+ if(!pv||pv.i)return ''
+ const branch=pv.branches[pv.index]
+ const original=branch.instead?coloredArrow(pv.branches[0].seed[0],'playedArrow lineCue'):''
+ return original+coloredArrow(branch.seed[0],(branch.grade==='Best'?'bestArrow':'playedArrow')+' lineCue')
+}
+function paintMarks(el=$('.board')){
+ if(!el)return
+ const key=marksKey()
+ if(marks.key!==key){marks={key,items:new Set()};drawing=null}
+ el.querySelectorAll('.userArrow').forEach(x=>x.remove())
+ el.querySelectorAll('.circled').forEach(x=>x.classList.remove('circled'))
+ const all=new Set(marks.items)
+ if(drawing?.to)all.add(drawing.from+drawing.to)
+ for(const u of all){
+  if(u.slice(0,2)===u.slice(2))el.querySelector('[data-square="'+u.slice(0,2)+'"]')?.classList.add('circled')
+  else el.insertAdjacentHTML('beforeend',coloredArrow(u,'userArrow'))
+ }
+}
+function clearMarks(){
+ drawing=null
+ marks.items.clear()
+ paintMarks()
+}
+function pencilSquare(e){
+ const cell=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-square]')
+ return cell?.closest('.board')===drawing?.board?cell?.dataset.square:null
+}
+document.addEventListener('pointerdown',e=>{
+ const cell=e.target.closest('.board [data-square]')
+ if(!cell)return
+ if(e.button===0){clearMarks();return}
+ if(e.button!==2||!e.isPrimary||pending||autoplay)return
+ e.preventDefault()
+ const board=cell.closest('.board')
+ paintMarks(board)
+ drawing={board,from:cell.dataset.square,pointer:e.pointerId}
+ if(e.isTrusted)board.setPointerCapture(e.pointerId)
+})
+document.addEventListener('pointermove',e=>{
+ if(!drawing||drawing.pointer!==e.pointerId)return
+ const to=pencilSquare(e)
+ if(to!==drawing.to){drawing.to=to;paintMarks(drawing.board)}
+})
+document.addEventListener('pointerup',e=>{
+ if(!drawing||drawing.pointer!==e.pointerId)return
+ const to=pencilSquare(e)
+ if(to){
+  const u=drawing.from+to
+  if(!marks.items.delete(u))marks.items.add(u)
+ }
+ drawing=null
+ paintMarks()
+})
+function cancelPencil(){
+ if(drawing){drawing=null;paintMarks()}
+}
+document.addEventListener('pointercancel',cancelPencil)
+window.addEventListener('blur',cancelPencil)
+
 document.addEventListener('pointerdown',e=>{
  const cell=e.target.closest('[data-square]'),d=playable()
  if(!cell||!d||!e.isPrimary||e.button!==0)return
@@ -361,7 +477,7 @@ document.addEventListener('pointerup',e=>{
 window.addEventListener('blur',endDrag)
 document.addEventListener('pointercancel',endDrag)
 document.addEventListener('contextmenu',e=>{
- if(e.target.closest('.board')){e.preventDefault();endDrag();clearSelection()}
+ if(e.target.closest('.board'))e.preventDefault()
 })
 document.addEventListener('click',e=>{
  if(!e.target.closest('.more')&&$('.more[open]'))$('.more').open=false
@@ -373,6 +489,7 @@ document.addEventListener('click',e=>{
 document.addEventListener('keydown',e=>{
  if(modal.open||screen!=='Review'||e.ctrlKey||e.altKey)return
  if(e.key===' '&&isGuide()&&!e.target.closest('summary,button')){e.preventDefault();if(!e.repeat)primaryStep();return}
+ if(e.key==='Escape'&&marks.items.size){clearMarks();return}
  if(e.key==='Escape'&&playable()?.selected){endDrag();clearSelection();return}
  if(e.key==='Escape'&&$('.more[open]')){$('.more').open=false;return}
  if(e.key==='Escape'&&isGuide()&&pv){return action('stopLine')}

@@ -3,7 +3,9 @@ pub mod coach;
 pub mod db;
 pub mod depth;
 pub mod engine;
+mod patterns;
 pub mod personal;
+mod quick;
 pub mod sync;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -25,6 +27,7 @@ struct State {
     depth: depth::DepthQueue,
     queue: VecDeque<i64>,
     batch: VecDeque<i64>,
+    quick: quick::Quick,
     paused: bool,
     jobs: HashMap<i64, i64>,
     active: i64,
@@ -66,32 +69,21 @@ impl App {
                         break;
                     }
                     let mut s = app.lock();
-                    if s.queue.is_empty() && (s.batch.is_empty() || s.paused) {
+                    if s.queue.is_empty() {
                         drop(app.wake.wait_timeout(s, Duration::from_secs(2)));
                         app.pool.expire();
                         continue;
                     }
-                    let id = s.queue.pop_front().or_else(|| s.batch.pop_front()).unwrap();
-                    if s.batch.is_empty() {
-                        s.paused = false;
-                    }
+                    let id = s.queue.pop_front().unwrap();
                     let level = s.jobs[&id];
                     s.active = id;
                     s.activity = "Starting Stockfish…".into();
                     drop(s);
-                    let result = app.review(id, level);
+                    let result = app.review(id, level, None);
                     let mut s = app.lock();
-                    if let Err(e) = result {
-                        s.message = format!("Review interrupted. {e}");
-                    }
-                    if s.jobs.get(&id).copied() == Some(level) {
-                        s.jobs.remove(&id);
-                    } else {
-                        s.queue.push_front(id);
-                    }
+                    s.finish_review(id, level, result);
                     s.activity.clear();
                     s.active = 0;
-                    s.version += 1;
                     app.wake.notify_all();
                 }
             })?;
@@ -109,7 +101,7 @@ impl App {
             let mut state = self.lock();
             state.depth.clear();
             self.wake.notify_all();
-            while state.depth.running {
+            while state.depth.running || state.quick.live > 0 {
                 state = self.wake.wait(state).unwrap();
             }
         }
@@ -123,7 +115,7 @@ impl App {
         let mut s = self.lock();
         let level = s.jobs.entry(id).or_default();
         *level = (*level).max(if deep { 2 } else { 1 });
-        if s.active != id {
+        if s.active != id && !s.quick.active.contains_key(&id) {
             s.batch.retain(|x| *x != id);
             if s.batch.is_empty() {
                 s.paused = false;
@@ -133,7 +125,12 @@ impl App {
         }
         self.wake.notify_all();
     }
-    fn review(&self, id: i64, level: i64) -> Result<()> {
+    fn review(
+        &self,
+        id: i64,
+        level: i64,
+        worker: Option<&mut Option<engine::Engine>>,
+    ) -> Result<()> {
         let mut db = db::connect(&self.path)?;
         let mut game = db::game(&db, id)?;
         if game["level"].as_i64().unwrap_or(0) >= level {
@@ -141,17 +138,30 @@ impl App {
         }
         let rows = game["data"].as_array_mut().context("Missing game moves")?;
         let n = rows.len();
-        self.pool.run(|sf| {
-            engine::review(sf, rows, level == 2, |i, check| {
+        let batch = worker.is_some();
+        let evaluate = |sf: &mut engine::Engine| {
+            engine::review(sf, rows, level == 2, batch, |i, check| {
                 ensure!(!self.closed(), "Closing");
-                self.lock().activity = format!(
+                let mut s = self.lock();
+                let progress = format!(
                     "{} {} / {n}",
                     if check { "Checking" } else { "Analyzing" },
                     i + 1
                 );
+                if batch {
+                    s.quick.active.insert(id, progress);
+                } else {
+                    s.activity = progress;
+                }
                 Ok(())
             })
-        })?;
+        };
+        if let Some(slot) = worker {
+            self.pool.run_batch(slot, evaluate)?;
+        } else {
+            self.pool.run(evaluate)?;
+        }
+        ensure!(!self.closed(), "Closing");
         db::save(&mut db, &game, level)
     }
     pub fn call(self: &Arc<Self>, op: &str, args: Vec<V>) -> Result<V> {
@@ -180,8 +190,12 @@ impl App {
             }
             "state" => {
                 let s = self.lock();
+                let (active, activity) = match s.quick.active.get(&id) {
+                    Some(status) => (id, status),
+                    None => (s.active, &s.activity),
+                };
                 return Ok(
-                    json!({"depth":s.depth.status(id),"focus":s.focus,"workerLimit":depth::worker_limit(),"queued":s.jobs.len(),"waiting":s.batch.len(),"paused":s.paused,"active":s.active,"activity":s.activity,"importing":s.importing,"message":s.message,"version":s.version,"single":s.single}),
+                    json!({"batchActive":s.quick.active.len(),"batchEta":s.quick.eta(s.batch.len()),"depth":s.depth.status(id),"focus":s.focus,"workerLimit":depth::worker_limit(),"queued":s.jobs.len(),"waiting":s.batch.len(),"paused":s.paused,"active":active,"activity":activity,"importing":s.importing,"message":s.message,"version":s.version,"single":s.single}),
                 );
             }
             "legal" => return chess::legal(text(0)),
@@ -190,19 +204,22 @@ impl App {
                 self.enqueue(id, a[1] == true);
                 return Ok(V::Null);
             }
-            "pauseBatch" => {
-                let mut s = self.lock();
-                s.paused = a[0] == true && !s.batch.is_empty();
-                self.wake.notify_all();
-                return Ok(json!(s.paused));
-            }
+            "pauseBatch" => return Ok(json!(self.pause_batch(a[0] == true)?)),
             "clear" => {
                 let mut s = self.lock();
                 s.batch.clear();
                 s.paused = false;
                 s.queue.clear();
                 let active = s.active;
-                s.jobs.retain(|id, _| *id == active);
+                let State { jobs, quick, .. } = &mut *s;
+                jobs.retain(|id, level| {
+                    if quick.active.contains_key(id) {
+                        *level = 1;
+                        true
+                    } else {
+                        *id == active
+                    }
+                });
                 self.wake.notify_all();
                 return Ok(json!(true));
             }
@@ -220,6 +237,7 @@ impl App {
         let mut db = db::connect(&self.path)?;
         match op {
             "accounts" => sync::settings(&db),
+            "batchCounts" => db::batch_counts(&db, text(0), text(1), &a[2]),
             "batchDepth" => {
                 let depth = num(4) as usize;
                 let workers = num(5) as usize;
@@ -228,17 +246,8 @@ impl App {
             }
             "all" => {
                 let ids = db::unreviewed(&db, text(1), text(2), id, &a[3])?;
-                let mut s = self.lock();
-                let mut added = 0;
-                for id in ids {
-                    if let std::collections::hash_map::Entry::Vacant(entry) = s.jobs.entry(id) {
-                        entry.insert(1);
-                        s.batch.push_back(id);
-                        added += 1;
-                    }
-                }
-                self.wake.notify_all();
-                Ok(json!(added))
+                let workers = a[4].as_u64().unwrap_or(1) as usize;
+                Ok(json!(self.queue_quick(ids, workers)?))
             }
             "review" | "game" => personal::presentation(db::game(&db, id)?),
             "recent" => personal::presentation(db::recent(&db)?),
@@ -249,12 +258,18 @@ impl App {
             "match" => db::matches(&db, text(0), num(1)),
             "related" => db::related(&db, id, ply),
             "insights" => db::insights(&db, text(0), &a[1]),
+            "patterns" => patterns::report(&db, text(0), text(1), text(2)),
+            "codes" => Ok(V::Array(personal::codes(&db)?)),
             "continuation" => {
                 let game = db::game(&db, id)?;
                 let rows = game["data"].as_array().context("Missing moves")?;
                 let pos = engine::History::at(rows, ply)?;
-                drop(db);
-                engine::continuation(&self.pool, pos, a[2].as_array().context("Missing line")?)
+                engine::continuation(
+                    &db,
+                    &self.pool,
+                    pos,
+                    a[2].as_array().context("Missing line")?,
+                )
             }
             "focus" => {
                 let depth = num(2) as usize;
@@ -295,17 +310,30 @@ impl App {
             "answer" => {
                 let game = db::game(&db, id)?;
                 let answer = engine::answer(
+                    &db,
                     &self.pool,
                     game["data"].as_array().context("Invalid game")?,
                     ply,
                     text(2),
                 )?;
-                if id != 0
-                    && a[3] != true
-                    && answer["illegal"] != true
-                    && db::attempt(&mut db, id, ply, answer["correct"] == true)?
-                {
-                    self.lock().version += 1;
+                if id != 0 && answer["illegal"] != true {
+                    let changed = if a[3] == true {
+                        // An assisted attempt leaves New without awarding a solve
+                        // or changing the schedule of an existing review.
+                        db.execute(
+                            "UPDATE drills SET due=? WHERE game=? AND ply=? AND due=''",
+                            rusqlite::params![
+                                chrono::Local::now().date_naive().to_string(),
+                                id,
+                                ply as i64
+                            ],
+                        )? != 0
+                    } else {
+                        db::attempt(&mut db, id, ply, answer["correct"] == true)?
+                    };
+                    if changed {
+                        self.lock().version += 1;
+                    }
                 }
                 Ok(answer)
             }

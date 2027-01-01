@@ -95,15 +95,18 @@ pub fn choice(db: &Connection, g: &V, i: usize) -> Result<Option<V>> {
     ))
 }
 
-// Count checked errors by distinct game. Generic phase labels and captures
-// alone are too ambiguous to support a training recommendation.
-pub fn opening(db: &Connection, eco: &str) -> Result<V> {
-    let codes = query(db, "WITH names AS (
+pub fn codes(db: &Connection) -> Result<Vec<V>> {
+    query(db, "WITH names AS (
             SELECT eco,substr(opening,1,instr(opening||':',':')-1) name,count(*) freq
             FROM games WHERE eco GLOB '[A-E][0-9][0-9]' GROUP BY eco,name
         ) SELECT eco,n,name FROM (
             SELECT eco,name,sum(freq) OVER (PARTITION BY eco) n,row_number() OVER (PARTITION BY eco ORDER BY freq DESC,name) rn FROM names
-        ) WHERE rn=1 ORDER BY n DESC,eco",[])?;
+        ) WHERE rn=1 ORDER BY n DESC,eco",[])
+}
+// Count checked errors by distinct game. Generic phase labels and captures
+// alone are too ambiguous to support a training recommendation.
+pub fn opening(db: &Connection, eco: &str) -> Result<V> {
+    let codes = codes(db)?;
     let eco = if codes.iter().any(|x| x["eco"] == eco) {
         eco
     } else {

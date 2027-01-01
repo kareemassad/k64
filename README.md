@@ -23,8 +23,8 @@ Open **Library → Sample game**. Black has just played **8...exd5**. Hit **Show
 1. **Sync** your public usernames or import a PGN.
 2. **Library** lets you analyze everything or just a few games. Try filtering for losses as White in the Scandinavian.
 3. **Review** takes you to the key moves. Click **Why?** to compare lines on the board.
-4. **Patterns** shows where the same mistake came up in other games.
-5. **Train** brings those positions back for spaced practice.
+4. **Patterns** compares your openings by color. Pick a score to see recurring mistakes, check your progress, or jump to an example.
+5. **Train** starts with fresh positions. Use **Retry** or **Solved** to revisit past attempts.
 
 Stockfish 19 runs on your computer. Your games and practice history stay in a local SQLite file. Sync contacts the sites you choose. You can use PGNs offline.
 

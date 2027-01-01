@@ -134,6 +134,15 @@ fn filters<'a>(side: &'a str, search: &'a str, f: &'a V) -> [&'a str; 5] {
         f["result"].as_str().unwrap_or(""),
     ]
 }
+// One snapshot for the whole dialog. Changing a slider must not page through
+// the library or start overlapping count requests.
+pub fn batch_counts(db: &Db, search: &str, side: &str, f: &V) -> Result<V> {
+    Ok(V::Array(query(
+        db,
+        &format!("SELECT level,count(*) n FROM games {FILTER} GROUP BY level"),
+        filters(side, search, f),
+    )?))
+}
 pub fn library(db: &Db, search: &str, offset: i64, side: &str, f: &V) -> Result<V> {
     let args = filters(side, search, f);
     let (total, unreviewed, below): (i64, i64, i64) = db.query_row(
@@ -185,8 +194,8 @@ pub fn below_depth(
 }
 pub fn stats(db: &Db) -> Result<V> {
     let today = Local::now().date_naive().to_string();
-    Ok(query(db,"SELECT count(*) total,count(CASE WHEN level>0 THEN 1 END) done,?1 today,
-  (SELECT count(*) FROM attempts WHERE day=?1 AND correct=1) daily,(SELECT count(*) FROM drills WHERE due<=?1) due FROM games",[today])?.remove(0))
+    Ok(query(db,"SELECT count(*) total,count(CASE WHEN level>0 THEN 1 END) done,
+  (SELECT count(*) FROM drills WHERE due='') fresh,(SELECT count(*) FROM drills WHERE due<=?1) due FROM games",[today])?.remove(0))
 }
 pub fn insights(db: &Db, tag: &str, f: &V) -> Result<V> {
     let today = Local::now().date_naive().to_string();
@@ -194,8 +203,15 @@ pub fn insights(db: &Db, tag: &str, f: &V) -> Result<V> {
     let eco = f["eco"].as_str().unwrap_or("");
     let mode = f["mode"].as_str().unwrap_or("");
     let offset = f["offset"].as_i64().unwrap_or(0).max(0);
+    // Only untouched drills have an empty due date. Scheduled reviews
+    // stay in history, even after their next review date passes.
     let scope = "FROM review_tags d JOIN games g ON g.id=d.game
-        WHERE (?1='' OR side=?1) AND (?2='' OR eco=?2)";
+        WHERE (?1='' OR side=?1) AND (?2='' OR eco=?2) AND CASE ?4
+          WHEN 'new' THEN due=''
+          WHEN 'missed' THEN due<>'' AND box=0
+          WHEN 'solved' THEN box>0
+          WHEN 'due' THEN due<=?3
+          ELSE 1 END";
     let group = query(
         db,
         &format!(
@@ -203,26 +219,37 @@ pub fn insights(db: &Db, tag: &str, f: &V) -> Result<V> {
         sum(due<=?3) due, count(distinct case when side='w' then game end) white
         {scope} GROUP BY theme ORDER BY games DESC,n DESC,theme"
         ),
-        params![side, eco, today],
+        params![side, eco, today, mode],
     )?;
-    let filtered=format!("{scope} AND (?3='' OR theme=?3) AND
-        CASE ?4 WHEN 'due' THEN due<=?5 WHEN 'new' THEN due='' WHEN 'missed' THEN due<>'' AND box=0 ELSE 1 END");
-    let args = params![side, eco, tag, mode, today];
+    let filtered = format!("{scope} AND (?5='' OR theme=?5)");
+    let args = params![side, eco, today, mode, tag];
     let total: i64 = db.query_row(&format!("SELECT count(*) {filtered}"), args, |r| r.get(0))?;
     // Extract only visible positions, after sorting and paging the lightweight rows.
-    let items=query(db,&format!("WITH page AS MATERIALIZED (
+    // Give a dashboard example priority only within the requested practice set.
+    let order = "ORDER BY (game=?7 AND ply=?8) DESC,
+        CASE WHEN due='' THEN 1 ELSE 0 END,due,box,dropby DESC,game DESC,ply";
+    let items = query(
+        db,
+        &format!(
+            "WITH page AS MATERIALIZED (
         SELECT d.*,white,black,played,side,opening,source,eco {filtered}
-        ORDER BY CASE WHEN due='' THEN 1 ELSE 0 END,due,box,dropby DESC,game DESC,ply LIMIT 12 OFFSET ?6)
+        {order} LIMIT 12 OFFSET ?6)
         SELECT p.*,json_extract(g.data,'$['||(p.ply-1)||'].fen') fen
         FROM page p JOIN games g ON g.id=p.game
-        ORDER BY CASE WHEN due='' THEN 1 ELSE 0 END,due,box,dropby DESC,game DESC,ply"),
-        params![side,eco,tag,mode,today,offset])?;
-    let week = query(
-        db,
-        "SELECT day,sum(correct) solved FROM attempts WHERE day BETWEEN date(?1,'-6 days') AND ?1 GROUP BY day",
-        [today],
+        {order}"
+        ),
+        params![
+            side,
+            eco,
+            today,
+            mode,
+            tag,
+            offset,
+            f["game"].as_i64(),
+            f["ply"].as_i64()
+        ],
     )?;
-    Ok(json!({"group":group,"items":items,"total":total,"week":week}))
+    Ok(json!({"group":group,"items":items,"total":total}))
 }
 pub fn matches(db: &Db, f: &str, id: i64) -> Result<V> {
     Ok(V::Array(query(

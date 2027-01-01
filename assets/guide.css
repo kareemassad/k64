@@ -15,7 +15,7 @@ header{height:62px}
 .syncOption{display:flex;gap:8px;align-items:center;cursor:pointer}
 .syncOption input{margin:0;accent-color:var(--accent);width:16px;height:16px}
 #syncError{margin:16px 0}
-@media(max-width:1120px){.syncGroup{margin-right:0}#goal{display:none!important}#import{padding-inline:10px}}
+@media(max-width:1120px){.syncGroup{margin-right:0}#import{padding-inline:10px}}
 main{height:calc(100vh - 94px)}
 footer{height:32px}
 .primary{background:var(--action);color:#2a1d23}
@@ -23,9 +23,9 @@ footer{height:32px}
 .primary:active{background:#fca365}
 .syncGroup button{background:var(--lift);color:var(--ink)}
 .syncGroup button:hover{background:#40445e}
-#goal{background:none;color:var(--muted);padding:6px}
+
 #import{background:none;box-shadow:inset 0 0 0 1px #43465f;font-size:14px;padding:8px 13px}
-#import:hover,#goal:hover{background:var(--lift)}
+#import:hover{background:var(--lift)}
 .workspace{background:var(--bg)}
 .workspace:is(.guided,.coaching){--board:min(calc(100vh - 222px),calc(100vw - 560px),896px);gap:clamp(18px,2.3vw,40px);padding:16px 22px}
 

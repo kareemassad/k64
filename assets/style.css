@@ -16,7 +16,7 @@ nav button{height:100%;padding:0 14px;position:relative}
 nav button:hover,.tabs button:hover,.quiet:hover,.tools button:hover{background:#ffffff08;color:white}
 nav .on,.tabs .on{color:var(--accent);box-shadow:inset 0 -2px var(--accent)}
 svg{flex-shrink:0}
-#goal{display:flex;gap:8px;align-items:center;font-size:13px;font-weight:600}
+
 .grow{flex:1}
 main{height:calc(100vh - 110px);overflow:auto}
 footer{height:36px;padding:0 3.2%;border-top:1px solid #272d30;gap:12px;font-size:12px;color:var(--muted)}
@@ -104,4 +104,4 @@ label{display:block;font-size:13px;font-weight:600;margin:14px 0 6px}
 textarea{height:150px;resize:vertical;font:14px Consolas}
 #toast{position:fixed;bottom:48px;left:50%;transform:translateX(-50%);border:1px solid #40445e;padding:14px 22px;border-radius:9px;background:var(--lift);color:white;z-index:12}
 @media(max-height:780px){:root{--board:min(calc(100vh - 235px),calc(100vw - 515px))}header{height:62px}footer{height:30px}main{height:calc(100vh - 92px)}.player{height:36px}.scroll{padding:14px 19px}.head{padding:13px 19px 7px}.head h2{font-size:21px}.tabs button{padding:9px 12px}.chart{height:48px;margin-bottom:10px}.coach{padding:12px;margin-bottom:10px}.coach p{font-size:14px;margin-top:6px}.action{padding:10px 18px}.panel{height:min(100%,calc(var(--board) + 115px))}.line{padding-block:8px}}
-@media(max-width:1120px){header{gap:10px;padding:0 2%}.brand{margin-right:5px}nav button{padding:0 9px}.workspace{gap:20px;padding-inline:12px}.panel{width:399px}.tools button{padding-inline:9px}#goal{font-size:0}.game{grid-template-columns:1fr 1fr 60px 95px 85px}}
+@media(max-width:1120px){header{gap:10px;padding:0 2%}.brand{margin-right:5px}nav button{padding:0 9px}.workspace{gap:20px;padding-inline:12px}.panel{width:399px}.tools button{padding-inline:9px}.game{grid-template-columns:1fr 1fr 60px 95px 85px}}
