@@ -136,10 +136,10 @@ fn filters<'a>(side: &'a str, search: &'a str, f: &'a V) -> [&'a str; 5] {
 }
 pub fn library(db: &Db, search: &str, offset: i64, side: &str, f: &V) -> Result<V> {
     let args = filters(side, search, f);
-    let (total, unreviewed): (i64, i64) = db.query_row(
-        &format!("SELECT count(*),count(CASE WHEN level=0 THEN 1 END) FROM games {FILTER}"),
-        args,
-        |r| Ok((r.get(0)?, r.get(1)?)),
+    let (total, unreviewed, below): (i64, i64, i64) = db.query_row(
+        &format!("SELECT count(*),count(CASE WHEN level=0 THEN 1 END),count(CASE WHEN level<?6 THEN 1 END) FROM games {FILTER}"),
+        params![args[0],args[1],args[2],args[3],args[4],f["depth"].as_u64().unwrap_or(30) as i64],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let games = query(
         db,
@@ -148,16 +148,26 @@ pub fn library(db: &Db, search: &str, offset: i64, side: &str, f: &V) -> Result<
         ),
         params![args[0], args[1], args[2], args[3], args[4], offset],
     )?;
-    Ok(json!({"total":total,"games":games,"unreviewed":unreviewed}))
+    Ok(json!({"total":total,"games":games,"unreviewed":unreviewed,"below":below}))
 }
 pub fn unreviewed(db: &Db, search: &str, side: &str, limit: i64, f: &V) -> Result<Vec<i64>> {
+    below_depth(db, search, side, limit, f, 1)
+}
+pub fn below_depth(
+    db: &Db,
+    search: &str,
+    side: &str,
+    limit: i64,
+    f: &V,
+    target: usize,
+) -> Result<Vec<i64>> {
     let args = filters(side, search, f);
     ensure!(
-        matches!(limit, 0 | 10 | 50 | 100 | 500),
+        matches!(limit, 0 | 1 | 10 | 50 | 100 | 500),
         "Invalid review count"
     );
     let mut stmt = db.prepare(&format!(
-        "SELECT id FROM games {FILTER} AND level=0 ORDER BY played DESC,utc DESC,id DESC LIMIT ?6"
+        "SELECT id FROM games {FILTER} AND level<?7 ORDER BY played DESC,utc DESC,id DESC LIMIT ?6"
     ))?;
     let rows = stmt.query_map(
         params![
@@ -166,7 +176,8 @@ pub fn unreviewed(db: &Db, search: &str, side: &str, limit: i64, f: &V) -> Resul
             args[2],
             args[3],
             args[4],
-            if limit == 0 { -1 } else { limit }
+            if limit == 0 { -1 } else { limit },
+            target as i64
         ],
         |r| r.get(0),
     )?;

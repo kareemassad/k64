@@ -272,6 +272,19 @@
    await wait(()=>g.level===30,'refresh finished depth review')
    assert(g.data[0].depth===30&&g.data[1].mate===0,'saved depth and mate')
    await report('Depth 30 review refreshed in place')
+   await add('[White "Copy"]\n[Black "Visitor"]\n[SetUp "1"]\n[FEN "7k/8/6K1/8/8/8/8/2Q5 w - - 0 1"]\n\n1. Qc8# 1-0')
+   resetLibrary()
+   await action('nav:Library')
+   await action('full')
+   assert($('#batchTarget').value==='0'&&$('#batchWorkers').hidden,'keep quick default')
+   $('#batchTarget').value='30'
+   await $('#batchTarget').onchange()
+   assert(!$('#batchWorkers').hidden&&$('#batchWorkers').options.length===state.workerLimit,'batch worker choices')
+   assert($('#batchSizes [data-act="batch:1"]'),'latest game depth batch')
+   await action('batch:1')
+   await wait(()=>!state.depth&&stats.done===4,'direct batch review')
+   assert((await call('game',4)).level===30&&(await call('game',2)).level===1,'depth batch scope')
+   await report('Direct depth 30 batch passed')
   }
   await report('PASS')
  }catch(e){await report('FAIL '+String(e)+' '+(e.stack||'').slice(0,400))}

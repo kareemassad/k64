@@ -14,7 +14,7 @@ const realReview=()=>screen==='Review'&&g?.id&&g.level
 function renderEngineStatus(s){
  const d=s.depth,bar=$('#engineProgress')
  const saved=realReview()&&g.level>=minDepth?' · Depth '+g.level:''
- const live=d?` · Depth ${d.target} · ${d.done}/${d.total||'…'}${d.waiting?' · '+d.waiting+' queued':''}`:saved
+ const live=d?` · Depth ${d.target} · ${d.paused&&!d.active?'Paused':d.done+'/'+(d.total||'…')}${d.waiting?' · '+d.waiting+' queued':''}`:saved
  const label='Stockfish 19'+live
  if($('#engine').textContent!==label)$('#engine').textContent=label
  bar.hidden=!d
@@ -64,7 +64,7 @@ function updateDepthPanel(s){
  $('#depthJob').hidden=!d
  if(d){
   $('#jobLabel').textContent=`${d.game===g.id?'This game':'Another game'} · Depth ${d.target}`
-  $('#jobCount').textContent=`${d.done} of ${d.total||'…'} positions${d.waiting?` · ${d.waiting} queued`:''}`
+  $('#jobCount').textContent=`${d.done} of ${d.total||'…'} positions${d.cached?' · '+d.cached+' reused':''}${d.waiting?` · ${d.waiting} queued`:''}`
   $('.stopJob').textContent=d.waiting?'Stop all':'Stop'
  }
  const current=realReview()

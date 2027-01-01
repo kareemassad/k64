@@ -228,8 +228,10 @@ async function action(act){
  case 'practiceTheme':theme=b;study.mode='';study.offset=0;return patterns()
  case 'selection':case 'full':case 'scope':case 'all':return batchDialog(a,b)
  case 'batch':{
+  const depth=Number($('#batchTarget').value),workers=Number($('#batchWorkers').value)
   modal.close()
-  const added=await call('all',i,...modal.reviewFilter,modal.batchFilters)
+  const args=[i,...modal.reviewFilter,modal.batchFilters]
+  const added=depth?await call('batchDepth',...args,depth,workers):await call('all',...args)
   await refreshBatch()
   return toast(added===1?'1 review queued.':added.toLocaleString()+' reviews queued.')
  }
@@ -238,9 +240,11 @@ async function action(act){
   document.querySelector('.more')?.removeAttribute('open')
   return depthDialog()
  case 'saveDepth':case 'runDepth':return saveDepth(a==='runDepth')
+ case 'pauseDepth':await call('pauseDepth',!state.depth?.paused);return refreshBatch()
  case 'stopDepth':
   modal.close()
   await call('stopDepth')
+  await refreshBatch()
   return toast('Deep reviews stopped. Saved reviews kept.')
  case 'sync':return fetchGames()
  case 'lineStep':if(pv){stopPlayback();pv.i=i;render()}return

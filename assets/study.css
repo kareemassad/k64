@@ -110,3 +110,12 @@
 .guidedPanel:has(.branches) .walkActions:has(button:only-child){margin-left:0}
 .guidedPanel:has(.branches) .bubble{height:92px;overflow:auto;font-size:14px}
 .study #batchStatus .quiet:hover{color:white}
+
+#batchStatus{flex-wrap:wrap;row-gap:12px}
+.deepBatch,.batchOptions{display:flex;align-items:center;gap:12px}
+.deepBatch{flex-basis:100%;padding-top:12px;border-top:1px solid var(--line)}
+.deepBatch svg{color:var(--accent)}
+.deepBatch .quiet{padding:4px 8px;font-size:14px}
+.batchOptions select{flex:1}
+#batchSizes .line{justify-content:space-between}
+#batchSizes .primary{margin-top:8px}

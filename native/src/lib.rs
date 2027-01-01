@@ -108,6 +108,7 @@ impl App {
         {
             let mut state = self.lock();
             state.depth.clear();
+            self.wake.notify_all();
             while state.depth.running {
                 state = self.wake.wait(state).unwrap();
             }
@@ -166,10 +167,15 @@ impl App {
                 self.cancelled_focus.fetch_max(id as u64, Ordering::Relaxed);
                 return Ok(V::Null);
             }
+            "pauseDepth" => {
+                self.pause_depth(a[0] == true);
+                return Ok(V::Null);
+            }
             "stopDepth" => {
                 let mut state = self.lock();
                 state.depth.clear();
                 self.cancel_depth.store(true, Ordering::Relaxed);
+                self.wake.notify_all();
                 return Ok(V::Null);
             }
             "state" => {
@@ -214,6 +220,12 @@ impl App {
         let mut db = db::connect(&self.path)?;
         match op {
             "accounts" => sync::settings(&db),
+            "batchDepth" => {
+                let depth = num(4) as usize;
+                let workers = num(5) as usize;
+                let ids = db::below_depth(&db, text(1), text(2), id, &a[3], depth)?;
+                Ok(json!(self.queue_depth(ids, depth, workers)?))
+            }
             "all" => {
                 let ids = db::unreviewed(&db, text(1), text(2), id, &a[3])?;
                 let mut s = self.lock();

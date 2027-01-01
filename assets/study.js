@@ -30,30 +30,56 @@ function paintBatch(){
  const remaining=stats.total-stats.done
  const progress=`<div class="meter"><i style="width:${100*stats.done/(stats.total||1)}%"></i></div>`
  const buttons=waiting?btn('pauseBatch',icon(paused?'play':'pause',15)+(paused?'Resume':'Pause'))+btn('clear','Clear queue','quiet'):
-   !stats.total?btn('sync','Sync games','primary'):remaining?btn('full',icon('Tactics',17)+'Analyze all','primary'):btn('nav:Patterns','Patterns'+icon('next',14))
+   !stats.total?btn('sync','Sync games','primary'):btn('full',icon('Tactics',17)+'Analyze games','primary')
  const message=waiting?`${paused?'Paused':'Analyzing'} · ${count(waiting)} waiting${active&&paused?' · Finishing current game':''}`:active?'Analyzing game…':remaining?`${count(remaining)} left`:'Up to date'
- const html=`<div class="batchIcon">${icon('Patterns',24)}</div><div class="grow">${row(`<b>${count(stats.done)} / ${count(stats.total)} reviewed</b>`,`<small>${message}</small>`)}${progress}</div>${buttons}`
+ const d=state.depth
+ const deep=d?`<div class="deepBatch">${icon('clock',18)}
+  <b>Depth ${d.target}</b><small class="grow">${d.paused?d.active?'Pausing after this game':'Paused':`${d.done} / ${d.total||'…'} positions`}${d.cached?' · '+count(d.cached)+' reused':''}${d.waiting?' · '+count(d.waiting)+' queued':''}</small>
+  ${d.waiting||d.paused?btn('pauseDepth',d.paused?'Resume':'Pause','quiet'):''}
+  ${btn('stopDepth',d.waiting?'Stop all':'Stop','quiet')}</div>`:''
+ const html=`<div class="batchIcon">${icon('Patterns',24)}</div><div class="grow">${row(`<b>${count(stats.done)} / ${count(stats.total)} reviewed</b>`,`<small>${message}</small>`)}${progress}</div>${buttons}${deep}`
  if(el.markup!==html){el.innerHTML=html;el.markup=html}
 }
 async function refreshBatch(){
  const s=await call('state',g.id)
- Object.assign(state,{waiting:s.waiting,paused:s.paused,queued:s.queued,active:s.active})
+ Object.assign(state,{depth:s.depth,waiting:s.waiting,paused:s.paused,queued:s.queued,active:s.active})
  paintBatch()
 }
 async function batchDialog(kind,side){
  const filtered=kind==='all'&&screen==='Library'
  const filter=kind==='scope'?[focusEco,side]:kind==='selection'?[study.eco||'',study.side||'']:filtered?[query,sideFilter]:['','']
- const opts=filtered?{...filters}:{},token=serial
- const n=(await call('library',filter[0],0,filter[1],opts)).unreviewed
- if(token!==serial||modal.open)return
- if(!n)return toast('No unreviewed games here.')
+ const opts=filtered?{...filters}:{},origin=screen
+ const search=depth=>call('library',filter[0],0,filter[1],{...opts,depth})
+ const initial=await search(maxDepth)
+ // A background review may refresh this page while the count is loading.
+ if(screen!==origin||modal.open)return
+ if(!initial.below)return toast('All matching games are at depth 30.')
  const summary=[filter[0],filter[1]&&colors[filter[1]],opts.site,opts.result].filter(Boolean).map(esc).join(' · ')
+ const depths=Array.from({length:maxDepth-minDepth+1},(_,i)=>minDepth+i)
+ const workers=Array.from({length:state.workerLimit||1},(_,i)=>[i+1,`${i+1} worker${i?'s':''}`])
+ const choices=[...(initial.unreviewed?[[0,'Quick review']]:[]),...depths.map(d=>[d,'Depth '+d])]
  modal.innerHTML=row('<h2>Batch analysis</h2>',btn('close',icon('close'),'quiet','Close'))+
-   `<p>${summary||'Entire library'} · ${count(n)} unreviewed</p><small>Quick reviews · Newest first · Saved after each game</small>${gap}`+
-   [10,50,100,500].filter(k=>k<n).map(k=>btn('batch:'+k,'Latest '+k+icon('next'),'line')).join('')+
-   btn('batch:0','Analyze all '+count(n)+icon('arrow'),'primary wide')
+   `<p>${summary||'Entire library'}</p><div class="batchOptions">
+    ${picker('batchTarget','Analysis depth',Object.fromEntries(choices),String(initial.unreviewed?0:maxDepth))}
+    ${picker('batchWorkers','Parallel workers',Object.fromEntries(workers),String(workerCount()))}</div>
+    <div id="batchSizes"></div>`
  modal.reviewFilter=filter;modal.batchFilters=opts
+ const depthSelect=$('#batchTarget'),workerSelect=$('#batchWorkers'),sizes=$('#batchSizes')
+ const update=async()=>{
+  const depth=Number(depthSelect.value)
+  workerSelect.hidden=!depth
+  sizes.innerHTML=''
+  const data=depth&&depth!==maxDepth?await search(depth):initial
+  if(!sizes.isConnected||Number(depthSelect.value)!==depth)return
+  const n=depth?data.below:data.unreviewed
+  const note=depth?'Saves each position · Reuses shared moves':'Unreviewed games · Newest first'
+  sizes.innerHTML=`<p class="muted">${n?note:'Already reviewed at this depth.'}</p>`+
+   (n?[1,10,50,100,500].filter(k=>k<n).map(k=>btn('batch:'+k,k===1?'Latest game'+icon('next'):'Latest '+k+icon('next'),'line')).join('')+
+   btn('batch:0',`Analyze all ${count(n)}${depth?' at depth '+depth:''}`+icon('arrow'),'primary wide'):'')
+ }
+ depthSelect.onchange=update
  modal.showModal()
+ await update()
 }
 function gameRow(x){
  const won=x.result===(x.side==='w'?'1-0':'0-1')
@@ -68,7 +94,7 @@ function gameRow(x){
 }
 async function library(){
  const token=++serial
- const {total,games,unreviewed}=await call('library',query,offset,sideFilter,filters)
+ const {total,games,below}=await call('library',query,offset,sideFilter,filters)
  if(token!==serial||screen!=='Library')return
  if(offset&&offset>=total){offset=Math.max(0,offset-50);return library()}
  if(!$('#library')){
@@ -94,7 +120,7 @@ async function library(){
  }
  paintBatch()
  const filtered=query||sideFilter||Object.values(filters).some(Boolean)
- $('#results').innerHTML=total?`<div class="resultInfo">${row(`<div><b>${count(total)} games</b> ${filtered?btn('resetSearch','Reset','link'):''}</div>`,unreviewed?btn('all',`Analyze ${filtered?'matches':'in batches'}${icon('next',14)}`,'link'):'')}</div>
+ $('#results').innerHTML=total?`<div class="resultInfo">${row(`<div><b>${count(total)} games</b> ${filtered?btn('resetSearch','Reset','link'):''}</div>`,below?btn('all',`Analyze ${filtered?'matches':'in batches'}${icon('next',14)}`,'link'):'')}</div>
  <div class="card list"><div class="game thead"><span>Site</span><span>Opponent</span><span>Opening</span><span>Result</span><span>Date</span><span>Review</span><span></span></div>
  ${games.map(gameRow).join('')}</div>${pagination(offset,games.length,total,'page',50)}`:
  `<div class="card empty"><h2>${filtered?'No matching games':'Your games in one place'}</h2><p>${filtered?'Try another opening or player.':'Sync either account or import PGNs.'}</p>${filtered?btn('resetSearch','Clear filters'):btn('sync','Sync games','primary')}</div>`

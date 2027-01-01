@@ -27,3 +27,8 @@ CREATE VIEW IF NOT EXISTS review_tags AS
           = substr(json_extract(g.data,'$['||d.ply||'].pv[0]'),3,2)
    ) THEN 'Exchange' ELSE d.theme END theme
  FROM drills d;
+
+-- Highest completed single-thread search for an exact game prefix.
+CREATE TABLE IF NOT EXISTS depth_scores(
+    prefix BLOB PRIMARY KEY, depth INTEGER NOT NULL, score TEXT NOT NULL
+) WITHOUT ROWID;

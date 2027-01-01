@@ -518,3 +518,166 @@ fn batch_filters_pause_and_training() {
     assert_eq!(f.call("insights", json!(["",{"mode":"due"}]))["total"], 3);
     assert_eq!(f.call("insights", json!(["",{"side":"w"}]))["total"], 0);
 }
+
+const SCANDI_START: &str =
+    "[SetUp \"1\"]\n[FEN \"rn2kb1r/pp2pppp/2p2n2/q4b2/2BP4/2N2N2/PPPB1PPP/R2QK2R b KQkq - 3 7\"]";
+fn depth_sample(f: &Fixture, name: &str, line: &str) {
+    f.add(
+        &format!(
+            "[White \"{name}\"]\n[Black \"Study\"]\n{SCANDI_START}\n\n7... e6 8. Nd5 {line} *"
+        ),
+        "",
+    );
+}
+fn score_count(f: &Fixture) -> i64 {
+    db::connect(&f.app.path)
+        .unwrap()
+        .query_row("SELECT count(*) FROM depth_scores", [], |r| r.get(0))
+        .unwrap()
+}
+#[test]
+fn depth_batch_reuses_only_matching_history() {
+    let f = Fixture::new();
+    depth_sample(&f, "Alpha", "exd5");
+    depth_sample(&f, "Beta", "Qd8");
+    let workers = k64::depth::worker_limit();
+    let args = json!([0, "", "b", {}, 16, workers]);
+    assert_eq!(f.call("batchDepth", args.clone()), 2);
+    f.call("pauseDepth", json!([true]));
+    let start = Instant::now();
+    while f.call("state", json!([]))["depth"]["active"] == true {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(f.call("state", json!([]))["depth"]["paused"], true);
+    assert_eq!(f.call("batchDepth", args.clone()), 0);
+    f.call("pauseDepth", json!([false]));
+    depth_idle(&f);
+    assert_eq!(score_count(&f), 5);
+    for id in [1, 2] {
+        let g = f.call("game", json!([id]));
+        assert_eq!(g["level"], 16);
+        assert!(
+            g["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["depth"] == 16)
+        );
+    }
+    assert_eq!(f.call("batchDepth", args), 0);
+    assert_eq!(f.call("library", json!(["",0,"",{"depth":17}]))["below"], 2);
+    assert_eq!(
+        f.call("batchDepth", json!([0, "Alpha", "b", {}, 17, workers])),
+        1
+    );
+    depth_idle(&f);
+    assert_eq!(f.call("game", json!([1]))["level"], 17);
+    assert_eq!(f.call("game", json!([2]))["level"], 16);
+    assert_eq!(score_count(&f), 5);
+}
+#[test]
+#[ignore = "measures four-worker depth 30 on synthetic overlapping game histories"]
+fn benchmark_shared_depth_30() {
+    let f = Fixture::new();
+    let workers = k64::depth::worker_limit();
+    for (name, line) in [
+        ("First", "exd5"),
+        ("Branch", "Qd8"),
+        ("Repeat", "exd5"),
+        ("Cold", "Qd8"),
+    ] {
+        if name == "Cold" {
+            db::connect(&f.app.path)
+                .unwrap()
+                .execute("DELETE FROM depth_scores", [])
+                .unwrap();
+        }
+        depth_sample(&f, name, line);
+        let before = score_count(&f);
+        let start = Instant::now();
+        assert_eq!(
+            f.call("batchDepth", json!([0, name, "", {}, 30, workers])),
+            1
+        );
+        depth_idle(&f);
+        let elapsed = start.elapsed();
+        let page = f.call("library", json!([name, 0]));
+        let id = page["games"][0]["id"].as_i64().unwrap();
+        let g = f.call("game", json!([id]));
+        assert_eq!(g["level"], 30);
+        assert!(
+            g["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["depth"] == 30)
+        );
+        println!(
+            "{name} with {workers} workers, {} new scores, {elapsed:?}",
+            score_count(&f) - before
+        );
+        if id > 2 {
+            assert_eq!(g["data"], f.call("game", json!([id - 2]))["data"]);
+        }
+    }
+}
+
+#[test]
+fn stopped_depth_batch_preserves_checkpoints_without_grading_partial_games() {
+    let f = Fixture::new();
+    f.add(LESSON, "");
+    f.call("batchDepth", json!([0, "", "", {}, 16, 1]));
+    let start = Instant::now();
+    while score_count(&f) == 0 {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        thread::sleep(Duration::from_millis(5));
+    }
+    f.call("stopDepth", json!([]));
+    depth_idle(&f);
+    let n = score_count(&f);
+    assert!(n > 0 && n < 18);
+    assert_eq!(f.call("game", json!([1]))["level"], 0);
+    assert_eq!(f.call("stats", json!([]))["due"], 0);
+    let path = f.app.path.clone();
+    f.app.stop();
+    let again = App::new(
+        path,
+        std::env::var_os("K64_TEST_ENGINE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(if cfg!(windows) {
+                    "../assets/stockfish.exe"
+                } else {
+                    "../assets/stockfish"
+                })
+            }),
+    )
+    .unwrap();
+    again
+        .call(
+            "batchDepth",
+            vec![
+                json!(0),
+                json!(""),
+                json!(""),
+                json!({}),
+                json!(16),
+                json!(1),
+            ],
+        )
+        .unwrap();
+    let mut reused = 0;
+    loop {
+        let state = again.call("state", vec![]).unwrap();
+        if state["depth"].is_null() {
+            break;
+        }
+        reused = reused.max(state["depth"]["cached"].as_i64().unwrap());
+        assert!(start.elapsed() < Duration::from_secs(60));
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(reused, n);
+    assert_eq!(f.call("game", json!([1]))["level"], 16);
+    again.stop();
+}

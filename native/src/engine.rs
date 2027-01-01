@@ -185,10 +185,7 @@ impl Engine {
         let b = &pos.board;
         let sign = if b.turn().is_white() { 1 } else { -1 };
         if pos.terminal() {
-            let mate = b.is_checkmate();
-            return Ok(vec![
-                json!({"cp":if mate{-100000*sign}else{0},"pv":[],"line":"","depth":0,"mate":mate.then_some(0)}),
-            ]);
+            return Ok(vec![terminal_score(b)]);
         }
         self.send(&pos.command)?;
         self.send(limits)?;
@@ -417,78 +414,154 @@ fn grade(rows: &mut [V], checked: &[bool]) -> Result<()> {
     }
     Ok(())
 }
+fn terminal_score(b: &Chess) -> V {
+    let sign = if b.turn().is_white() { 1 } else { -1 };
+    let mate = b.is_checkmate();
+    json!({"cp":if mate{-100000*sign}else{0},"pv":[],"line":"","depth":0,"mate":mate.then_some(0)})
+}
+// Stockfish sees both the starting FEN and every move. Include the whole UCI
+// command so two identical diagrams with different repetition histories stay separate.
+fn score_key(pos: &History) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::new()
+        .chain_update(b"sf19-d32-single-v1\0")
+        .chain_update(pos.command.as_bytes())
+        .finalize()
+        .into()
+}
+
+fn cached_score(db: &rusqlite::Connection, key: &[u8; 32], depth: usize) -> Result<Option<V>> {
+    use rusqlite::OptionalExtension;
+    let raw: Option<String> = db
+        .prepare_cached("SELECT score FROM depth_scores WHERE prefix=?1 AND depth>=?2")?
+        .query_row(rusqlite::params![key.as_slice(), depth as i64], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok(raw
+        .and_then(|s| serde_json::from_str::<V>(&s).ok())
+        .filter(|v| {
+            v["depth"].as_u64().is_some_and(|n| n >= depth as u64)
+                && v["cp"].is_i64()
+                && v["pv"][0].is_string()
+        }))
+}
+
+fn checkpoint(db: &rusqlite::Connection, key: &[u8; 32], score: &V) -> Result<()> {
+    db.prepare_cached(
+        "INSERT INTO depth_scores(prefix,depth,score) VALUES(?1,?2,?3)
+        ON CONFLICT(prefix) DO UPDATE SET depth=excluded.depth,score=excluded.score
+        WHERE excluded.depth>=depth_scores.depth",
+    )?
+    .execute(rusqlite::params![
+        key.as_slice(),
+        score["depth"].as_i64().context("Missing depth")?,
+        score.to_string()
+    ])?;
+    Ok(())
+}
+
 impl Pool {
-    /// Each worker has its own single-thread engine. Reset the hash between
-    /// positions so results don't depend on which worker became free first.
-    pub fn review_depth(
+    // Keep engines across queued games. Fresh hashes keep search independent
+    // of worker assignment. Checkpoint exact scores, never provisional grades.
+    pub(super) fn review_depth(
         &self,
         rows: &mut [V],
         depth: usize,
         workers: usize,
+        engines: &mut Vec<Option<Engine>>,
+        path: &Path,
         cancelled: impl Fn() -> bool + Sync,
-        progress: impl Fn(usize) + Sync,
+        progress: impl Fn(usize, usize) + Sync,
     ) -> Result<()> {
         ensure!(
             (1..=4).contains(&workers) && crate::depth::DEPTHS.contains(&depth),
             "Invalid review settings"
         );
         let next = AtomicUsize::new(0);
-        let finished = AtomicUsize::new(0);
         let failed = AtomicBool::new(false);
         let stop = || failed.load(Ordering::Relaxed) || cancelled();
         let limits = format!("go depth {depth}");
-        let worker = || -> Result<Vec<(usize, V)>> {
+        let mut scores = Vec::with_capacity(rows.len());
+        let mut missing = Vec::new();
+        let mut cached = 0;
+        let db = crate::db::connect(path)?;
+        let mut pos = History::at(rows, 0)?;
+        for (i, r) in rows.iter().enumerate() {
+            ensure!(!stop(), "Search cancelled");
+            if i > 0 {
+                pos.push(r["uci"].as_str().context("Invalid game move")?)?;
+            }
+            ensure!(fen(&pos.board) == r["fen"], "Position does not match game");
+            if pos.terminal() {
+                scores.push((i, terminal_score(&pos.board)));
+                continue;
+            }
+            let key = score_key(&pos);
+            if let Some(score) = cached_score(&db, &key, depth)? {
+                cached += 1;
+                scores.push((i, score));
+            } else {
+                missing.push((i, key));
+            }
+        }
+        drop(db);
+        progress(scores.len(), cached);
+        let finished = AtomicUsize::new(scores.len());
+        engines.resize_with(workers, || None);
+        let worker = |slot: &mut Option<Engine>| -> Result<Vec<(usize, V)>> {
+            let db = crate::db::connect(path)?;
             let mut pos = History::at(rows, 0)?;
             let mut at = 0;
-            let mut engine = Engine::with_hash(&self.path, 32)?;
             let mut scores = Vec::new();
             loop {
                 ensure!(!stop(), "Search cancelled");
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                if i >= rows.len() {
+                let Some(&(i, key)) = missing.get(next.fetch_add(1, Ordering::Relaxed)) else {
                     break;
-                }
+                };
                 while at < i {
                     at += 1;
                     pos.push(rows[at]["uci"].as_str().context("Invalid game move")?)?;
                 }
-                ensure!(
-                    fen(&pos.board) == rows[i]["fen"],
-                    "Position does not match game"
-                );
+                if slot.is_none() {
+                    *slot = Some(Engine::with_hash(&self.path, 32)?);
+                }
+                let engine = slot.as_mut().unwrap();
                 engine.configure(true, 1, true)?;
                 let result = engine
                     .search_with_limits(&pos, &limits, true, &stop, None)?
                     .remove(0);
                 ensure!(
-                    pos.terminal() || result["depth"].as_u64().unwrap_or(0) >= depth as u64,
+                    result["depth"].as_u64().unwrap_or(0) >= depth as u64,
                     "Stockfish ended before depth {depth} at position {i}"
                 );
+                checkpoint(&db, &key, &result)?;
                 scores.push((i, result));
-                progress(finished.fetch_add(1, Ordering::Relaxed) + 1);
+                progress(finished.fetch_add(1, Ordering::Relaxed) + 1, cached);
             }
             Ok(scores)
         };
-        let scores = std::thread::scope(|scope| -> Result<Vec<_>> {
+        std::thread::scope(|scope| -> Result<()> {
             let mut handles = Vec::new();
-            for _ in 0..workers.min(rows.len()) {
-                handles.push(std::thread::Builder::new().spawn_scoped(scope, || {
-                    let result = worker();
+            for slot in engines.iter_mut().take(missing.len()) {
+                let failed = &failed;
+                let worker = &worker;
+                handles.push(std::thread::Builder::new().spawn_scoped(scope, move || {
+                    let result = worker(slot);
                     if result.is_err() {
                         failed.store(true, Ordering::Relaxed);
                     }
                     result
                 })?);
             }
-            let mut all = Vec::with_capacity(rows.len());
             for handle in handles {
-                all.extend(
+                scores.extend(
                     handle
                         .join()
                         .map_err(|_| anyhow::anyhow!("Review worker failed"))??,
                 );
             }
-            Ok(all)
+            Ok(())
         })?;
         ensure!(scores.len() == rows.len() && !stop(), "Incomplete review");
         for (i, result) in scores {
